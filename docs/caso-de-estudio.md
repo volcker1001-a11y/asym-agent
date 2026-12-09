@@ -78,9 +78,11 @@ La lección del capítulo es la del método entero, demostrada en vez de afirmad
 4. **Documentar los fracasos vale tanto como el código.** La autopsia de la V9 es el documento que más diseño ahorró: impidió repetir el DAG estático en todas las versiones posteriores.
 5. **El hardware modesto dejó de ser el límite.** Con modelos de expertos y descarga a RAM, una tarjeta de 12 GB sostiene un obrero de 35 000 millones de parámetros a velocidad útil. El peaje que queda es solo el del juicio — y ese se paga por sorbos, no por cubetas.
 
-## 7. Límites honestos
+## 7. Alcance del caso
 
-Esto es un caso, no un teorema: n = 1 operador, sin comparaciones controladas ni métricas publicadas de costo por tarea. El obrero de 35B aún no corre en producción dentro de Asym (el cambio es de configuración y está pendiente de la corrida en vivo en la estación del operador). La afirmación del caso no es "este método es mejor" sino una más modesta y más útil: **este método, con esta disciplina de verificación, produjo software real durante un año con recursos mínimos — y aquí está el expediente para comprobarlo.**
+Este caso no busca validez estadística ni la necesita: su afirmación no es científica sino de ingeniería — una **prueba de existencia**. n = 1, y funciona todos los días con recursos mínimos; un solo puente en pie demuestra que el diseño se sostiene. Lo que el caso no afirma: superioridad sobre otros métodos en condiciones controladas, ni métricas de costo por tarea que no se midieron. Y un hecho pendiente, declarado: el obrero de 35B aún no corre en producción dentro de Asym; el cambio es de configuración y espera su corrida en vivo en la estación del operador.
+
+El método, además, no busca la perfección: **busca el debate y el commit**. Cada ronda termina en un commit verificado o en una autopsia escrita, y el expediente crece. Juzgarlo con la vara de un estudio sería juzgarlo mal; su vara es más simple y más dura: el software existe, corre y mejora.
 
 ## 8. Cómo replicarlo
 
