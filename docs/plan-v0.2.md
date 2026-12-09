@@ -32,6 +32,18 @@ en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
    de gastar un turno del orquestador. Dos pruebas nuevas lo cubren:
    recuperación tras un fallo y escalación de la advertencia al agotar
    los intentos.
+   **Auditoría externa del commit (modelo estrella en la nube, vía Emmanuel):**
+   3 hallazgos, todos corregidos el mismo día — (a) el archivo destino se
+   escribía antes de validar y una excepción en un reintento dejaba un
+   archivo roto sin avisar: ahora se valida sobre un temporal hermano y el
+   destino solo se escribe al éxito o al agotamiento, y el error declara
+   que el archivo NO fue modificado; (b) el extracto de reintento cortaba
+   a ciegas en 4000 caracteres y podía dejar fuera la línea del error:
+   ahora lleva el inicio + la ventana de líneas alrededor del error;
+   (c) el prompt de reintento se reconstruía a mano (riesgo de deriva):
+   ahora se construye añadiendo sobre el prompt original. Tres pruebas
+   nuevas cubren esos casos (suite: 22 de 23 en el entorno de Poly, misma
+   falla ambiental de siempre).
 2. **Verificación automática post-escritura:** correr el comando de pruebas
    configurado tras escribir un artefacto y reportar solo el resumen
    (rescata el bucle de pruebas de la V2.5, ver `docs/historia/02`).
