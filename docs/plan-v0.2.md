@@ -9,10 +9,11 @@ en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
 
 - Auditoría de solo lectura del código completo (commit `1116e83`): ver
   `docs/lectura-asym-agent-2026-12-08.md`.
-- Suite de pruebas ejecutada por Poly en su entorno Linux:
-  **17 de 18 pasan.** La única falla es ambiental, no de código:
-  `test_terminal_tool_execution_and_timeout` invoca el binario `python`,
-  inexistente en ese Linux (solo `python3`); en Windows el binario existe.
+- Suite de pruebas ejecutada por Poly en su entorno Linux: línea base
+  **17 de 18**; tras el punto 1 del plan, **19 de 20**. La única falla es
+  ambiental, no de código: `test_terminal_tool_execution_and_timeout`
+  invoca el binario `python`, inexistente en ese Linux (solo `python3`);
+  en Windows el binario existe.
 - README actualizado en `main` (commit `b9871286`): sección «Cómo se construyó»
   (la mesa redonda Qwen + DeepSeek + Gemini, con Emmanuel como moderador).
 - Historia del proyecto archivada en `docs/historia/` (documentos originales
@@ -25,9 +26,12 @@ en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
 
 ## Orden de batalla (pendiente, en este orden)
 
-1. **Autorreparación en `delegate_task`:** si el chequeo de sintaxis falla,
-   reintentar localmente devolviéndole el error al obrero (1–2 veces) antes
-   de gastar un turno del orquestador.
+1. **HECHO (8 dic) — Autorreparación en `delegate_task`:** si el chequeo de
+   sintaxis falla, el error se devuelve al obrero y reintenta localmente
+   (1 inicial + 2 reintentos, configurable con `max_syntax_retries`) antes
+   de gastar un turno del orquestador. Dos pruebas nuevas lo cubren:
+   recuperación tras un fallo y escalación de la advertencia al agotar
+   los intentos.
 2. **Verificación automática post-escritura:** correr el comando de pruebas
    configurado tras escribir un artefacto y reportar solo el resumen
    (rescata el bucle de pruebas de la V2.5, ver `docs/historia/02`).

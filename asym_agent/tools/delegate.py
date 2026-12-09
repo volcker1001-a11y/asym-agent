@@ -73,9 +73,15 @@ class DelegateTaskTool(BaseTool):
     Si se especifica 'output_path', el resultado se escribe directamente en disco ahorrando tokens al Orquestador.
     """
 
-    def __init__(self, worker_endpoint: ModelEndpoint, workspace: Optional[Path] = None):
+    def __init__(
+        self,
+        worker_endpoint: ModelEndpoint,
+        workspace: Optional[Path] = None,
+        max_syntax_retries: int = 2,
+    ):
         self.worker_endpoint = worker_endpoint
         self.workspace = workspace
+        self.max_syntax_retries = max_syntax_retries
         self._client = AsyncLLMClient(worker_endpoint)
 
     @property
@@ -141,32 +147,57 @@ class DelegateTaskTool(BaseTool):
             "Produce tu solución ahora:"
         )
 
-        try:
-            result = await self._client.generate_text(system_prompt, user_prompt)
-        except Exception as e:
-            return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
-
-        if output_path:
-            if self.workspace is None:
-                return "ERROR: 'output_path' especificado pero el tool no tiene workspace configurado."
+        if not output_path:
             try:
-                safe_dest = _resolve_safe(self.workspace, output_path)
-            except PermissionError as e:
-                return f"ERROR de seguridad en output_path: {e}"
+                result = await self._client.generate_text(system_prompt, user_prompt)
+            except Exception as e:
+                return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
+            return f"--- RESULTADO DEL OBRERO TÁCTICO ({self.worker_endpoint.model}) ---\n{result}"
+
+        # Con output_path: escritura directa a disco + autorreparación local.
+        # Si la validación estática falla, el error se devuelve al OBRERO (tokens
+        # locales, baratos) hasta agotar los reintentos; solo entonces se escala
+        # la advertencia al Orquestador (tokens caros).
+        if self.workspace is None:
+            return "ERROR: 'output_path' especificado pero el tool no tiene workspace configurado."
+        try:
+            safe_dest = _resolve_safe(self.workspace, output_path)
+        except PermissionError as e:
+            return f"ERROR de seguridad en output_path: {e}"
+
+        prompt = user_prompt
+        total_attempts = 1 + max(0, self.max_syntax_retries)
+        line_count = 0
+        syntax_err: Optional[str] = None
+        for attempt in range(1, total_attempts + 1):
+            try:
+                result = await self._client.generate_text(system_prompt, prompt)
+            except Exception as e:
+                return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
 
             clean_content = _strip_code_fences(result, output_path=output_path)
             safe_dest.parent.mkdir(parents=True, exist_ok=True)
             safe_dest.write_text(clean_content, encoding="utf-8")
             line_count = len(clean_content.splitlines())
             syntax_err = _quick_syntax_check(safe_dest, clean_content)
-            if syntax_err:
+            if syntax_err is None:
+                extra = f", tras {attempt - 1} reintento(s) local(es)" if attempt > 1 else ""
                 return (
-                    f"ADVERTENCIA: Obrero ({self.worker_endpoint.model}) escribió en '{output_path}' "
-                    f"({line_count} líneas), pero falló la validación estática -> {syntax_err}"
+                    f"OK: Obrero ({self.worker_endpoint.model}) escribió directamente en '{output_path}' "
+                    f"({line_count} líneas, {len(clean_content)} caracteres, sintaxis OK{extra})."
                 )
-            return (
-                f"OK: Obrero ({self.worker_endpoint.model}) escribió directamente en '{output_path}' "
-                f"({line_count} líneas, {len(clean_content)} caracteres, sintaxis OK)."
-            )
+            if attempt < total_attempts:
+                prompt = (
+                    f"TAREA ORIGINAL:\n{task_description}\n\n"
+                    f"CONTEXTO / DATOS:\n{context_snippet or 'Ninguno proporcionado.'}\n\n"
+                    f"TU ENTREGA ANTERIOR FALLÓ LA VALIDACIÓN ESTÁTICA: {syntax_err}\n"
+                    f"Entrega anterior:\n{clean_content[:4000]}\n\n"
+                    "Corrige el error y entrega el artefacto COMPLETO de nuevo, sin explicaciones.\n"
+                    f"FORMATO ESPERADO: {output_format}"
+                )
 
-        return f"--- RESULTADO DEL OBRERO TÁCTICO ({self.worker_endpoint.model}) ---\n{result}"
+        return (
+            f"ADVERTENCIA: Obrero ({self.worker_endpoint.model}) escribió en '{output_path}' "
+            f"({line_count} líneas), pero falló la validación estática -> {syntax_err} "
+            f"(tras {total_attempts} intentos locales)."
+        )

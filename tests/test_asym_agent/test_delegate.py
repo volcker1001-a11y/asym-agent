@@ -103,3 +103,51 @@ def test_delegate_direct_write_and_fence_stripping(worker_endpoint):
                 assert "ERROR de seguridad" in bad
 
     asyncio.run(_test())
+
+
+def test_delegate_syntax_retry_recovers(worker_endpoint):
+    """El obrero falla la sintaxis una vez y se autorrepara en el reintento local."""
+    async def _test():
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            tool = DelegateTaskTool(worker_endpoint, workspace=ws)
+
+            with patch.object(tool._client, "generate_text", new_callable=AsyncMock) as mock_gen:
+                mock_gen.side_effect = [
+                    "def broken(:\n    pass",
+                    "def fixed():\n    return 42",
+                ]
+                res = await tool.execute(
+                    task_description="Escribe función fixed",
+                    output_path="mod.py",
+                )
+                assert "OK: Obrero" in res
+                assert "tras 1 reintento" in res
+                assert mock_gen.await_count == 2
+                # El segundo prompt debe llevar el error de vuelta al obrero
+                second_prompt = mock_gen.await_args_list[1].args[1]
+                assert "SYNTAX_ERROR" in second_prompt
+                assert (ws / "mod.py").read_text(encoding="utf-8") == "def fixed():\n    return 42"
+
+    asyncio.run(_test())
+
+
+def test_delegate_syntax_retry_exhausted(worker_endpoint):
+    """Si el obrero nunca corrige, se escala la advertencia tras agotar reintentos."""
+    async def _test():
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            tool = DelegateTaskTool(worker_endpoint, workspace=ws)
+
+            with patch.object(tool._client, "generate_text", new_callable=AsyncMock) as mock_gen:
+                mock_gen.return_value = "def broken(:\n    pass"
+                res = await tool.execute(
+                    task_description="Escribe código roto",
+                    output_path="mod.py",
+                )
+                assert "ADVERTENCIA" in res
+                assert "SYNTAX_ERROR" in res
+                assert "tras 3 intentos" in res
+                assert mock_gen.await_count == 3  # 1 inicial + 2 reintentos
+
+    asyncio.run(_test())
