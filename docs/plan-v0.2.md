@@ -44,6 +44,13 @@ en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
    ahora se construye añadiendo sobre el prompt original. Tres pruebas
    nuevas cubren esos casos (suite: 22 de 23 en el entorno de Poly, misma
    falla ambiental de siempre).
+   **Verificación cerrada (8 dic):** el mismo auditor revisó el paquete de
+   verificación (diff de la corrección + salida real de pytest + .env.example
+   + .gitignore + índice de historia) y confirmó todo: las 3 correcciones en
+   el código, las 3 pruebas nuevas sobre los casos señalados, la suite en
+   22/23 con la falla ambiental consistente, y el escaneo de secretos limpio.
+   Las afirmaciones de la sección 5 del caso de estudio quedan respaldadas
+   por evidencia verificada externamente.
 2. **Verificación automática post-escritura:** correr el comando de pruebas
    configurado tras escribir un artefacto y reportar solo el resumen
    (rescata el bucle de pruebas de la V2.5, ver `docs/historia/02`).
