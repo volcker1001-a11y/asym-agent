@@ -58,18 +58,35 @@ en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
    intérprete actual (`sys.executable`) en vez del literal `python` (corre
    en todos los entornos, sin skip), y se añadió la prueba del borde de
    ventana. **Suite final: 24 de 24, en verde.**
-2. **Verificación automática post-escritura:** correr el comando de pruebas
-   configurado tras escribir un artefacto y reportar solo el resumen
-   (rescata el bucle de pruebas de la V2.5, ver `docs/historia/02`).
-3. **Tarjeta de capacidades del obrero:** perfil de qué tareas domina el modelo
-   pequeño y con qué tamaños, inyectado al prompt del orquestador y alimentado
-   por el registro real de delegaciones (aciertos, errores, reintentos).
-4. **Cambio de obrero a Qwen4-35B-A3B vía llama.cpp:** solo configuración
-   (el cliente ya es compatible con OpenAI); perfil para 12 GB VRAM en
-   `config/llama-server.example.sh`; temperatura del obrero en 0.
+2. **HECHO (8 dic) — Verificación automática post-escritura:** módulo
+   `asym_agent/verification/post_write_check.py` (diseño de Qwen 4 Ultra,
+   ver `docs/plan-implementacion-qwen4ultra.md`): detecta la suite del
+   workspace (pytest/npm), la ejecuta con timeout de 60 s y devuelve solo
+   un resumen. Integrado en `delegate_task` (flag `verify_after_write`,
+   activado por el motor): el OK de una delegación ahora puede cerrar con
+   "suite en VERDE/ROJO". Rescata el bucle de pruebas de la V2.5.
+3. **HECHO (8 dic) — Tarjeta de capacidades del obrero:** módulo
+   `asym_agent/worker/capability_tracker.py` (diseño de Qwen 4 Ultra):
+   cada delegación con `output_path` se registra en
+   `.asym_delegation_log.jsonl` del workspace y el motor inyecta la tarjeta
+   (éxito % por tipo, mayor salida *exitosa*, reintentos promedio) en el
+   prompt del orquestador cuando hay datos. Correcciones de integración
+   de Poly sobre el diseño original: rutas en el workspace (no en el CWD),
+   `datetime` con zona horaria, y el límite seguro calculado solo con
+   éxitos. Suite total tras los puntos 2, 3 y 5: **30 de 30 en verde**.
+4. **ARTEFACTOS ENTREGADOS (8 dic), corrida pendiente — Cambio de obrero a
+   Qwen4-35B-A3B vía llama.cpp:** solo configuración (el cliente ya es
+   compatible con OpenAI); perfil para 12 GB VRAM en
+   `config/llama-server.example.sh` y `scripts/start_worker.sh` (Qwen 4
+   Ultra), más `scripts/bench_worker.py` para medir la tasa de
+   autorreparación del obrero crudo. Temperatura del obrero en 0.
    La corrida en vivo se hace en la PC de Emmanuel (su GPU, su clave).
-5. **Higiene del repo:** `.env.example` (modelo del obrero no coincide con el
-   código), URL de clonación con placeholder, README duplicado en `asym_agent/`.
+5. **HECHO (8 dic) — Higiene del repo:** `.env.example` alineado con el
+   código (`WORKER_MODEL=qwen2.5-coder:7b`), URL de clonación real en el
+   README, `asym_agent/README.md` reducido a puntero, y automatización
+   anti-regresión de Qwen 4 Ultra: `.pre-commit-config.yaml` +
+   `scripts/check_env_consistency.py` (verificado contra el código real:
+   las 6 variables de `cli.py` están declaradas; salida OK).
 
 ## Decisiones registradas
 

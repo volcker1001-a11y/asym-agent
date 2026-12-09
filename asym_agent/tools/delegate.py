@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from ..core.llm import AsyncLLMClient
 from ..core.models import ModelEndpoint
+from ..verification.post_write_check import run_post_write_verification
+from ..worker.capability_tracker import log_delegation
 from .base import BaseTool
 from .filesystem import _resolve_safe
 
@@ -124,11 +126,42 @@ class DelegateTaskTool(BaseTool):
         worker_endpoint: ModelEndpoint,
         workspace: Optional[Path] = None,
         max_syntax_retries: int = 2,
+        verify_after_write: bool = False,
     ):
         self.worker_endpoint = worker_endpoint
         self.workspace = workspace
         self.max_syntax_retries = max_syntax_retries
+        self.verify_after_write = verify_after_write
         self._client = AsyncLLMClient(worker_endpoint)
+
+    @staticmethod
+    def _task_type_for(output_path: str) -> str:
+        suffix = Path(output_path).suffix.lower()
+        return {
+            ".py": "python",
+            ".js": "javascript",
+            ".ts": "typescript",
+            ".html": "html",
+            ".css": "css",
+            ".md": "markdown",
+            ".json": "json",
+        }.get(suffix, "otro")
+
+    def _log(self, output_path: str, input_size: int, output_size: int, success: bool, retries: int) -> None:
+        """Alimenta la tarjeta de capacidades; un fallo de registro nunca rompe la delegación."""
+        if self.workspace is None:
+            return
+        try:
+            log_delegation(
+                self.workspace,
+                task_type=self._task_type_for(output_path),
+                input_size=input_size,
+                output_size=output_size,
+                success=success,
+                retries=retries,
+            )
+        except Exception:
+            pass
 
     @property
     def name(self) -> str:
@@ -231,11 +264,21 @@ class DelegateTaskTool(BaseTool):
             if syntax_err is None:
                 safe_dest.parent.mkdir(parents=True, exist_ok=True)
                 safe_dest.write_text(clean_content, encoding="utf-8")
+                self._log(output_path, len(task_description) + len(context_snippet),
+                          len(clean_content), success=True, retries=attempt - 1)
                 extra = f", tras {attempt - 1} reintento(s) local(es)" if attempt > 1 else ""
-                return (
+                message = (
                     f"OK: Obrero ({self.worker_endpoint.model}) escribió directamente en '{output_path}' "
                     f"({line_count} líneas, {len(clean_content)} caracteres, sintaxis OK{extra})."
                 )
+                if self.verify_after_write and self.workspace is not None:
+                    verification = run_post_write_verification(self.workspace)
+                    if verification["status"] == "success":
+                        message += " Verificación post-escritura: suite del workspace en VERDE."
+                    elif verification["status"] == "failure":
+                        detail = verification.get("reason") or verification.get("stdout_summary", "")
+                        message += f" Verificación post-escritura: suite en ROJO -> {detail[-400:]}"
+                return message
             if attempt < total_attempts:
                 # El reintento parte del prompt original (sin deriva) y suma
                 # el error + un extracto que sí contiene la línea mala.
@@ -250,6 +293,8 @@ class DelegateTaskTool(BaseTool):
         # (mismo contrato que la versión original: archivo presente + ADVERTENCIA).
         safe_dest.parent.mkdir(parents=True, exist_ok=True)
         safe_dest.write_text(clean_content, encoding="utf-8")
+        self._log(output_path, len(task_description) + len(context_snippet),
+                  len(clean_content), success=False, retries=total_attempts - 1)
         return (
             f"ADVERTENCIA: Obrero ({self.worker_endpoint.model}) escribió en '{output_path}' "
             f"({line_count} líneas), pero falló la validación estática -> {syntax_err} "

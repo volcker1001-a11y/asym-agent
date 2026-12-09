@@ -234,3 +234,27 @@ def test_excerpt_for_retry_respects_limit_with_error_at_end():
     assert "def broken(:" in excerpt        # la ventana cubre el error al final
     assert "# relleno 0000" in excerpt      # la cabecera también viaja
     assert len(excerpt) < len(content) // 2  # y de verdad recorta
+
+
+def test_delegate_verify_after_write_and_capability_log(worker_endpoint):
+    """Con verify_after_write, el OK incluye la verificación y la delegación queda registrada."""
+    async def _test():
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "tests").mkdir()
+            (ws / "tests" / "test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+            tool = DelegateTaskTool(worker_endpoint, workspace=ws, verify_after_write=True)
+
+            with patch.object(tool._client, "generate_text", new_callable=AsyncMock) as mock_gen:
+                mock_gen.return_value = "def f():\n    return 1"
+                res = await tool.execute(
+                    task_description="Escribe f",
+                    output_path="mod.py",
+                )
+                assert "OK: Obrero" in res
+                assert "Verificación post-escritura" in res
+                assert "VERDE" in res
+                # La delegación alimentó la tarjeta de capacidades
+                assert (ws / ".asym_delegation_log.jsonl").exists()
+
+    asyncio.run(_test())

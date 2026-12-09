@@ -18,6 +18,7 @@ from ..tools.filesystem import (
 from ..tools.terminal import TerminalTool
 from ..tools.delegate import DelegateTaskTool
 from ..tools.tasks import TaskTrackerTool
+from ..worker.capability_tracker import generate_capability_card
 from ..tools.skills import ReadSkillTool, SkillRegistry
 
 logger = logging.getLogger("asym_agent.engine")
@@ -63,7 +64,7 @@ class ReActEngine:
         self.registry.register(ListDirTool(self.workspace))
         self.registry.register(GrepSearchTool(self.workspace))
         self.registry.register(TerminalTool(self.workspace, confirm_callback=confirm_cmd_callback))
-        self.registry.register(DelegateTaskTool(config.worker, workspace=self.workspace))
+        self.registry.register(DelegateTaskTool(config.worker, workspace=self.workspace, verify_after_write=True))
         self.registry.register(self.task_tracker)
         self.registry.register(ReadSkillTool(self.skill_registry))
 
@@ -93,11 +94,14 @@ class ReActEngine:
 
     def _build_system_prompt(self) -> str:
         skills_catalog = self.skill_registry.catalog_summary()
+        capability_card = generate_capability_card(self.workspace)
+        capability_block = f"\n{capability_card}\n" if capability_card else ""
         return (
             "Eres un agente autónomo generalista de ingeniería de software y orquestación técnica (Asym-Agent).\n"
             "Operas en un bucle continuo ReAct (Percepción -> Razonamiento -> Acción -> Observación).\n\n"
             f"Workspace actual: {self.workspace}\n\n"
-            f"SKILLS DISPONIBLES (usa 'read_skill' si el objetivo corresponde a uno):\n{skills_catalog}\n\n"
+            f"SKILLS DISPONIBLES (usa 'read_skill' si el objetivo corresponde a uno):\n{skills_catalog}\n"
+            f"{capability_block}\n"
             "DIRECTIVAS OPERATIVAS:\n"
             "1. Si existe un skill relevante para la tarea (ej. 'web-dev'), léelo primero con 'read_skill'.\n"
             "2. En tareas de varios pasos, usa 'manage_tasks' para mantener tu checklist viva, pero agrúpalo en el mismo turno junto con la siguiente acción productiva (no gastes un turno solo en actualizar tareas).\n"
