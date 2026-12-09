@@ -42,6 +42,15 @@ flowchart TD
     WORKER -.->|Devuelve artefacto| REACT
 ```
 
+
+---
+
+## 🛠️ Cómo se construyó
+
+Asym-Agent no lo escribió un solo modelo, ni una sola persona frente al teclado. Se construyó en **mesa redonda**: durante un año, Qwen, DeepSeek y Gemini debatieron las decisiones de diseño — por qué nada de planes rígidos, por qué el obrero nunca toca herramientas, por qué validar a costo cero — y Emmanuel moderó, confrontó y decidió qué se quedaba.
+
+El resultado es una arquitectura que primero se ejecutó a mano: modelos proponiendo como obreros y un humano orquestando con criterio. Asym-Agent es esa mesa redonda convertida en programa.
+
 ---
 
 ## 🚀 Instalación Rápida
