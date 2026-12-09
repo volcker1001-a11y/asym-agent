@@ -56,7 +56,7 @@ El resultado es una arquitectura que primero se ejecutó a mano: modelos proponi
 ## 🚀 Instalación Rápida
 
 ```bash
-git clone https://github.com/tu-usuario/asym-agent.git
+git clone https://github.com/volcker1001-a11y/asym-agent.git
 cd asym-agent
 pip install -e .
 ```
