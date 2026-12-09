@@ -51,6 +51,13 @@ en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
    22/23 con la falla ambiental consistente, y el escaneo de secretos limpio.
    Las afirmaciones de la sección 5 del caso de estudio quedan respaldadas
    por evidencia verificada externamente.
+   **Pasada de cierre (DeepSeek):** confirmó el paquete y dejó dos salvedades
+   de precisión — el 22/23 debía resolverse y no solo declararse ambiental,
+   y faltaba afirmar que el extracto respeta su límite con el error al final
+   del archivo. Ambas resueltas: la prueba de terminal ahora usa el
+   intérprete actual (`sys.executable`) en vez del literal `python` (corre
+   en todos los entornos, sin skip), y se añadió la prueba del borde de
+   ventana. **Suite final: 24 de 24, en verde.**
 2. **Verificación automática post-escritura:** correr el comando de pruebas
    configurado tras escribir un artefacto y reportar solo el resumen
    (rescata el bucle de pruebas de la V2.5, ver `docs/historia/02`).

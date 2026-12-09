@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from asym_agent.core.models import ModelEndpoint
-from asym_agent.tools.delegate import DelegateTaskTool
+from asym_agent.tools.delegate import DelegateTaskTool, _excerpt_for_retry
 
 
 @pytest.fixture
@@ -220,3 +220,17 @@ def test_delegate_retry_prompt_includes_error_window_for_large_files(worker_endp
                 assert "ventana alrededor" in second_prompt
 
     asyncio.run(_test())
+
+
+def test_excerpt_for_retry_respects_limit_with_error_at_end():
+    """Borde: error en la ÚLTIMA línea — el extracto respeta el límite e incluye la línea mala."""
+    filler = "\n".join(f"# relleno {i:04d} para hacer el archivo grande" for i in range(300))
+    content = filler + "\ndef broken(:\n    pass"
+    assert len(content) > 8000
+
+    excerpt = _excerpt_for_retry(content, "SYNTAX_ERROR (línea 301): expected ':'")
+
+    assert len(excerpt) <= 8000
+    assert "def broken(:" in excerpt        # la ventana cubre el error al final
+    assert "# relleno 0000" in excerpt      # la cabecera también viaja
+    assert len(excerpt) < len(content) // 2  # y de verdad recorta

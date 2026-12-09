@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import tempfile
 from pathlib import Path
 import pytest
@@ -78,18 +79,22 @@ def test_edit_file_exact_match_and_failures(temp_ws):
 def test_terminal_tool_execution_and_timeout(temp_ws):
     async def _test():
         terminal = TerminalTool(temp_ws)
+        # Se usa el intérprete actual (sys.executable) en vez del literal
+        # "python": en sistemas donde solo existe "python3" la prueba
+        # fallaba por entorno (exit 127), no por código.
+        py = f'"{sys.executable}"'
 
         # 1. Exitoso
-        res = await terminal.execute("python -c \"print('ASYM_OK')\"")
+        res = await terminal.execute(f"{py} -c \"print('ASYM_OK')\"")
         assert "EXIT_CODE: 0" in res
         assert "ASYM_OK" in res
 
         # 2. Código de error
-        fail_res = await terminal.execute("python -c \"import sys; sys.exit(42)\"")
+        fail_res = await terminal.execute(f"{py} -c \"import sys; sys.exit(42)\"")
         assert "EXIT_CODE: 42" in fail_res
 
         # 3. Timeout y liquidación de proceso colgado
-        hang_cmd = "python -c \"import time; time.sleep(10)\""
+        hang_cmd = f"{py} -c \"import time; time.sleep(10)\""
         timeout_res = await terminal.execute(hang_cmd, timeout=0.8)
         assert "ERROR: El comando excedió el timeout" in timeout_res
 
