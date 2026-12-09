@@ -16,7 +16,7 @@ El caso es relevante por tres razones:
 
 1. El método produjo, por convergencia y no por plan maestro, la arquitectura que la industria está adoptando: un **orquestador** caro que piensa y un **obrero** barato o local que ejecuta (asimetría de modelos).
 2. El proceso quedó documentado con sus fracasos: las autopsias de las versiones muertas están archivadas en `docs/historia/` de este repositorio.
-3. El 8 de diciembre de 2026 el método se aplicó a sí mismo: un cuarto modelo (Poly, de Meta) se sentó a la mesa, escribió código, y un modelo estrella en la nube lo auditó y encontró un defecto serio que las pruebas del autor no habían detectado. Todo quedó registrado en el historial público de este repositorio.
+3. El 8 de diciembre de 2026 el método se aplicó a sí mismo: un cuarto modelo (Poly, de Meta) se sentó a la mesa, escribió código, y otro modelo — Gemini, en la nube — lo auditó y encontró un defecto serio que las pruebas del autor no habían detectado. Todo quedó registrado en el historial público de este repositorio.
 
 ---
 
@@ -65,7 +65,7 @@ Este capítulo no estaba planeado; es la parte del caso que lo convierte en evid
 1. **Poly (un modelo de Meta) audita Asym Agent** de solo lectura y publica su nota en la rama `poly/v0.2`, junto con el archivo histórico completo y un plan de mejoras en cinco puntos.
 2. **El repositorio se hace público**, tras un escaneo de secretos (ninguna clave real: el `.env.example` solo trae marcadores y el `.gitignore` bloquea los `.env`) y la redacción del único dato personal presente en los documentos históricos.
 3. **Poly implementa el punto 1 del plan**: autorreparación en `delegate_task` — si el obrero entrega código con error de sintaxis, el error se le devuelve a él (tokens locales) antes de gastar un turno del orquestador. Suite: 19 de 20 pruebas en verde (commit `84673798`).
-4. **Un modelo estrella en la nube audita ese commit** y encuentra tres defectos reales que las pruebas del autor no cubrían, incluido uno serio: el archivo destino se escribía *antes* de validar, y una excepción a mitad de un reintento dejaba un archivo roto sobrescribiendo el bueno, en silencio.
+4. **Gemini audita ese commit desde la nube** y encuentra tres defectos reales que las pruebas del autor no cubrían, incluido uno serio: el archivo destino se escribía *antes* de validar, y una excepción a mitad de un reintento dejaba un archivo roto sobrescribiendo el bueno, en silencio. (Dato del moderador: de los modelos buenos de su mesa, Emmanuel considera a Gemini el menos fuerte — y aun así atrapó el defecto en una pasada. La estructura pesó más que el modelo.)
 5. **Poly corrige los tres hallazgos el mismo día**, añade las pruebas que faltaban y deja constancia en el plan. Suite: 22 de 23 (commit `d1451d27`). La única prueba en rojo en todo el proceso es ambiental — invoca un binario `python` inexistente en el entorno Linux del ejecutor — y está documentada como tal desde la línea base.
 
 La lección del capítulo es la del método entero, demostrada en vez de afirmada: **el autor no puede ser su propio auditor**. Las 19 pruebas en verde probaban lo que el código hacía; el auditor externo encontró lo que el código podía *romper*, porque leyó sin apego a lo construido.

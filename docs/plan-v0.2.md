@@ -32,7 +32,7 @@ en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
    de gastar un turno del orquestador. Dos pruebas nuevas lo cubren:
    recuperación tras un fallo y escalación de la advertencia al agotar
    los intentos.
-   **Auditoría externa del commit (modelo estrella en la nube, vía Emmanuel):**
+   **Auditoría externa del commit (Gemini, desde la nube, vía Emmanuel):**
    3 hallazgos, todos corregidos el mismo día — (a) el archivo destino se
    escribía antes de validar y una excepción en un reintento dejaba un
    archivo roto sin avisar: ahora se valida sobre un temporal hermano y el
