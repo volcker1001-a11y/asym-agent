@@ -1,0 +1,55 @@
+# Plan de trabajo v0.2 — Asym Agent
+
+**Rama:** `poly/v0.2` · **Fecha:** 8 dic 2026 · **Responsable:** Poly (con aprobación de Emmanuel)
+
+Este documento deja constancia auditable del estado real del proyecto y del trabajo
+en curso. Nada de lo listado como "pendiente" debe leerse como hecho.
+
+## Estado verificado (8 dic 2026)
+
+- Auditoría de solo lectura del código completo (commit `1116e83`): ver
+  `docs/lectura-asym-agent-2026-12-08.md`.
+- Suite de pruebas ejecutada por Poly en su entorno Linux:
+  **17 de 18 pasan.** La única falla es ambiental, no de código:
+  `test_terminal_tool_execution_and_timeout` invoca el binario `python`,
+  inexistente en ese Linux (solo `python3`); en Windows el binario existe.
+- README actualizado en `main` (commit `b9871286`): sección «Cómo se construyó»
+  (la mesa redonda Qwen + DeepSeek + Gemini, con Emmanuel como moderador).
+- Historia del proyecto archivada en `docs/historia/` (documentos originales
+  aportados por Emmanuel): Project Agent (PowerShell) → V2.5 → V9 →
+  Spec V10 → Asym Agent.
+
+## Hardware objetivo (confirmado por Emmanuel)
+
+- NVIDIA RTX A2000, **12 GB VRAM**; disco `D:\` de 390 GB; Windows.
+
+## Orden de batalla (pendiente, en este orden)
+
+1. **Autorreparación en `delegate_task`:** si el chequeo de sintaxis falla,
+   reintentar localmente devolviéndole el error al obrero (1–2 veces) antes
+   de gastar un turno del orquestador.
+2. **Verificación automática post-escritura:** correr el comando de pruebas
+   configurado tras escribir un artefacto y reportar solo el resumen
+   (rescata el bucle de pruebas de la V2.5, ver `docs/historia/02`).
+3. **Tarjeta de capacidades del obrero:** perfil de qué tareas domina el modelo
+   pequeño y con qué tamaños, inyectado al prompt del orquestador y alimentado
+   por el registro real de delegaciones (aciertos, errores, reintentos).
+4. **Cambio de obrero a Qwen4-35B-A3B vía llama.cpp:** solo configuración
+   (el cliente ya es compatible con OpenAI); perfil para 12 GB VRAM en
+   `config/llama-server.example.sh`; temperatura del obrero en 0.
+   La corrida en vivo se hace en la PC de Emmanuel (su GPU, su clave).
+5. **Higiene del repo:** `.env.example` (modelo del obrero no coincide con el
+   código), URL de clonación con placeholder, README duplicado en `asym_agent/`.
+
+## Decisiones registradas
+
+- El trabajo se hace en esta rama; `main` queda intacto hasta que Emmanuel
+  revise y fusione.
+- El obrero nuevo va por llama.cpp, no Ollama (offload de expertos MoE a RAM).
+- La alianza de documentos históricos no altera el código: es contexto.
+
+## Fuera de alcance por ahora
+
+- Rescatar la capa Product Manager, el control por Telegram y el
+  ResourceGovernor de las versiones anteriores: existen en `docs/historia/`
+  como referencia; no forman parte de esta v0.2.
