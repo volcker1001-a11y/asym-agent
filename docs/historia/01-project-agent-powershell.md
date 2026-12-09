@@ -87,7 +87,7 @@ Controla el agente desde Telegram con estos comandos:
 /list           - Listar proyectos
 ```
 
-**Seguridad:** Solo el usuario `6968969641` tiene acceso al bot.
+**Seguridad:** Solo el usuario `TU_ID_DE_TELEGRAM` tiene acceso al bot.
 
 ## 🆕 Creator - Creación de Proyectos
 
@@ -151,7 +151,7 @@ Edita `config.json`:
   },
   "telegram": {
     "enabled": true,
-    "allowed_user_id": "6968969641"
+    "allowed_user_id": "TU_ID_DE_TELEGRAM"
   }
 }
 ```
