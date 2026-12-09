@@ -1,0 +1,14 @@
+# Entornos virtuales y dependencias
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secretos y sesiones locales
+.env
+.env.*
+!.env.example
+.asym_session.json
+*.log
