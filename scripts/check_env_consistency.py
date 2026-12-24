@@ -28,7 +28,8 @@ def check_env() -> int:
             matches = re.findall(r"os\.(?:getenv|environ\.get)\(['\"]([^'\"]+)['\"]", content)
             code_vars.update(matches)
 
-    missing_in_example = code_vars - example_vars
+    os_system_vars = {"PATH", "COMSPEC", "SHELL", "HOME", "USER", "VIRTUAL_ENV"}
+    missing_in_example = code_vars - example_vars - os_system_vars
     if missing_in_example:
         print(f"ERROR: Variables de entorno usadas en código pero faltantes en .env.example: {missing_in_example}")
         return 1

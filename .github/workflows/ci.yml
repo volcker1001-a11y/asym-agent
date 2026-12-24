@@ -25,7 +25,12 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install httpx pydantic pytest
+          pip install -e ".[dev]"
+
+      - name: Lint & Env Consistency Check
+        run: |
+          ruff check --select E9,F63,F7,F82 .
+          python scripts/check_env_consistency.py
 
       - name: Run Unit & Integration Tests
         run: |

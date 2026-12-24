@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Asym-Agent
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Command, flags, models used (orchestrator/worker), and minimal steps.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, Ollama / llama.cpp / API provider.
+      placeholder: |
+        - OS: Linux / Windows / macOS
+        - Python: 3.12
+        - Orchestrator: deepseek-chat
+        - Worker: qwen2.5-coder:7b (Ollama)
+    validations:
+      required: true

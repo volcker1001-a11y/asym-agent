@@ -33,10 +33,12 @@ def log_delegation(
     output_size: int,
     success: bool,
     retries: int,
+    model: str = "",
 ) -> None:
     """Registra una delegación para ajustar el perfil del obrero."""
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "model": model,
         "task_type": task_type,
         "input_size": input_size,
         "output_size": output_size,
@@ -47,25 +49,32 @@ def log_delegation(
         f.write(json.dumps(entry) + "\n")
 
 
-def generate_capability_card(workspace: Path, last_n: int = 50) -> str:
+def generate_capability_card(workspace: Path, last_n: int = 50, model: str = "") -> str:
     """
     Genera la tarjeta de capacidades actualizada para el prompt del
-    orquestador. Devuelve "" si aún no hay delegaciones registradas
-    (el motor omite la tarjeta en ese caso).
+    orquestador. Devuelve "" si aún no hay delegaciones registradas.
     """
     log_file = _log_path(workspace)
     if not log_file.exists():
         return ""
 
-    stats: Dict[str, Dict[str, float]] = {}
     with open(log_file, "r", encoding="utf-8") as f:
         lines = f.readlines()[-last_n:]
 
+    entries = []
     for line in lines:
         try:
-            data = json.loads(line)
+            entries.append(json.loads(line))
         except json.JSONDecodeError:
             continue
+
+    if model:
+        model_entries = [e for e in entries if e.get("model") == model]
+        if model_entries:
+            entries = model_entries
+
+    stats: Dict[str, Dict[str, float]] = {}
+    for data in entries:
         t_type = data.get("task_type", "otro")
         if t_type not in stats:
             stats[t_type] = {"successes": 0, "total": 0, "max_ok_output": 0, "retries_sum": 0}
@@ -79,15 +88,22 @@ def generate_capability_card(workspace: Path, last_n: int = 50) -> str:
     if not stats:
         return ""
 
-    card_lines = ["--- TARJETA DE CAPACIDADES DEL OBRERO (datos reales de delegaciones) ---"]
+    header = f"--- TARJETA DE CAPACIDADES DEL OBRERO ({model or 'datos reales'}) ---"
+    card_lines = [header]
+    has_positive_limit = False
     for t_type, data in stats.items():
         success_rate = (data["successes"] / data["total"]) * 100
         avg_retries = data["retries_sum"] / data["total"]
+        if data["max_ok_output"] > 0:
+            has_positive_limit = True
+            limit_txt = f"mayor salida exitosa: {int(data['max_ok_output'])} caracteres"
+        else:
+            limit_txt = "sin salidas exitosas aún"
         card_lines.append(
             f"- {t_type}: éxito {success_rate:.1f}% en {int(data['total'])} delegaciones, "
-            f"mayor salida exitosa: {int(data['max_ok_output'])} caracteres, "
-            f"reintentos promedio: {avg_retries:.1f}."
+            f"{limit_txt}, reintentos promedio: {avg_retries:.1f}."
         )
-    card_lines.append("Delega dentro de los tamaños con éxito comprobado; divide lo que los supere.")
+    if has_positive_limit:
+        card_lines.append("Delega dentro de los tamaños con éxito comprobado; divide o usa mode='patch' si lo supera.")
     card_lines.append("----------------------------------------------------")
     return "\n".join(card_lines)

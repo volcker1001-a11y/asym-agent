@@ -2,11 +2,50 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 from .base import BaseTool
 
 IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", "dist", "build"}
+IGNORED_FILES = {".asym_session.json", ".asym_delegation_log.jsonl"}
+
+
+def _atomic_write_text(dest_path: Path, content: str) -> None:
+    """Escribe de forma atómica preservando permisos previos si el archivo ya existía."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    had_existing = dest_path.exists()
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(dest_path.parent),
+        prefix=f".{dest_path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if had_existing:
+            try:
+                shutil.copymode(dest_path, tmp_path)
+            except OSError:
+                pass
+        os.replace(tmp_path, dest_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _is_within_workspace(workspace_resolved: Path, candidate: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(workspace_resolved)
+        return True
+    except (ValueError, OSError):
+        return False
 
 
 def _resolve_safe(workspace: Path, target_path: str) -> Path:
@@ -52,14 +91,26 @@ class ReadFileTool(BaseTool):
             return f"ERROR: El archivo '{path}' no existe."
         if safe_path.is_dir():
             return f"ERROR: '{path}' es un directorio, no un archivo."
+        try:
+            st = safe_path.stat()
+            if not stat.S_ISREG(st.st_mode):
+                return f"ERROR: '{path}' no es un archivo regular."
+        except OSError as e:
+            return f"ERROR accediendo a '{path}': {e}"
 
         try:
-            lines = safe_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            total_lines = len(lines)
             start_idx = max(0, start_line - 1)
-            end_idx = min(total_lines, start_idx + max_lines)
-            selected = lines[start_idx:end_idx]
+            limit = max(1, max_lines)
+            end_idx_target = start_idx + limit
+            selected: List[str] = []
+            total_lines = 0
+            with open(safe_path, "r", encoding="utf-8", errors="replace") as fh:
+                for idx, raw_line in enumerate(fh):
+                    total_lines = idx + 1
+                    if start_idx <= idx < end_idx_target:
+                        selected.append(raw_line.rstrip("\r\n"))
 
+            end_idx = min(total_lines, end_idx_target)
             numbered = [f"{i + 1}: {line}" for i, line in enumerate(selected, start=start_idx)]
             result = f"--- {path} (líneas {start_idx + 1}-{end_idx} de {total_lines}) ---\n"
             result += "\n".join(numbered)
@@ -109,8 +160,7 @@ class WriteFileTool(BaseTool):
                 )
         safe_path = _resolve_safe(self.workspace, path)
         try:
-            safe_path.parent.mkdir(parents=True, exist_ok=True)
-            safe_path.write_text(content, encoding="utf-8")
+            _atomic_write_text(safe_path, content)
             return f"OK: Archivo '{path}' escrito exitosamente ({len(content)} caracteres)."
         except Exception as e:
             return f"ERROR escribiendo '{path}': {e}"
@@ -160,7 +210,7 @@ class EditFileTool(BaseTool):
                 )
 
             new_content = content.replace(target, replacement, 1)
-            safe_path.write_text(new_content, encoding="utf-8")
+            _atomic_write_text(safe_path, new_content)
             return f"OK: '{path}' actualizado (1 ocurrencia reemplazada)."
         except Exception as e:
             return f"ERROR editando '{path}': {e}"
@@ -195,6 +245,7 @@ class ListDirTool(BaseTool):
         if not safe_dir.is_dir():
             return f"ERROR: '{path}' no es un directorio."
 
+        ws_resolved = self.workspace.resolve()
         depth_cap = max(1, min(int(max_depth), 4))
         entries: List[str] = []
 
@@ -203,20 +254,25 @@ class ListDirTool(BaseTool):
                 return
             try:
                 items = sorted(current.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-            except PermissionError:
+            except (PermissionError, OSError):
                 return
             for item in items:
-                if item.name in IGNORED_DIRS:
+                if item.name in IGNORED_DIRS or item.name in IGNORED_FILES or ".asym-check." in item.name:
+                    continue
+                if item.is_symlink() and not _is_within_workspace(ws_resolved, item):
                     continue
                 if len(entries) >= 200:
                     entries.append("... [Límite de 200 entradas alcanzado]")
                     return
-                if item.is_dir():
-                    entries.append(f"{prefix}{item.name}/")
-                    _walk(item, depth + 1, prefix + "  ")
-                else:
-                    size = item.stat().st_size
-                    entries.append(f"{prefix}{item.name} ({size} B)")
+                try:
+                    if item.is_dir():
+                        entries.append(f"{prefix}{item.name}/")
+                        _walk(item, depth + 1, prefix + "  ")
+                    else:
+                        size = item.stat().st_size
+                        entries.append(f"{prefix}{item.name} ({size} B)")
+                except OSError:
+                    entries.append(f"{prefix}{item.name} [inaccesible/symlink roto]")
 
         _walk(safe_dir, 1)
         if not entries:
@@ -258,6 +314,7 @@ class GrepSearchTool(BaseTool):
         except re.error as e:
             return f"ERROR: Expresión regular inválida '{pattern}': {e}"
 
+        ws_resolved = self.workspace.resolve()
         cap = max(1, min(int(max_results), 100))
         matches: List[str] = []
 
@@ -266,21 +323,30 @@ class GrepSearchTool(BaseTool):
             files_to_scan = [safe_target]
         else:
             for root, dirs, files in os.walk(safe_target):
-                dirs[:] = [d for d in sorted(dirs) if d not in IGNORED_DIRS]
+                dirs[:] = [
+                    d
+                    for d in sorted(dirs)
+                    if d not in IGNORED_DIRS and _is_within_workspace(ws_resolved, Path(root) / d)
+                ]
                 for f in sorted(files):
-                    files_to_scan.append(Path(root) / f)
+                    if f in IGNORED_FILES or ".asym-check." in f:
+                        continue
+                    fp = Path(root) / f
+                    if _is_within_workspace(ws_resolved, fp):
+                        files_to_scan.append(fp)
 
         for fp in files_to_scan:
             if len(matches) >= cap:
                 break
             try:
-                if fp.stat().st_size > 512_000:  # Omitir binarios/archivos > 500KB
+                st = fp.stat()
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 512_000:  # Omitir no-regulares y >500KB
                     continue
                 text = fp.read_text(encoding="utf-8", errors="strict")
             except (UnicodeDecodeError, OSError):
                 continue
 
-            rel = fp.relative_to(self.workspace.resolve()).as_posix()
+            rel = fp.relative_to(ws_resolved).as_posix()
             for idx, line in enumerate(text.splitlines(), start=1):
                 if regex.search(line):
                     matches.append(f"{rel}:{idx}: {line.strip()[:160]}")
