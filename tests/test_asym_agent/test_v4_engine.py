@@ -42,10 +42,19 @@ def test_parallel_read_only_tools_execute_concurrently_preserving_order():
             engine = ReActEngine(cfg, notify_callback=lambda m: notes.append(m))
 
             orig_dispatch = engine.registry.dispatch
+            orig_batch = engine._dispatch_tool_calls
+            batch_elapsed = 0.0
 
             async def slow_dispatch(name: str, args: dict) -> str:
-                await asyncio.sleep(0.12)
+                await asyncio.sleep(0.25)
                 return await orig_dispatch(name, args)
+
+            async def timed_batch(tool_calls):
+                nonlocal batch_elapsed
+                t0 = time.monotonic()
+                res = await orig_batch(tool_calls)
+                batch_elapsed = time.monotonic() - t0
+                return res
 
             turn1 = Message(
                 role=Role.ASSISTANT,
@@ -60,16 +69,15 @@ def test_parallel_read_only_tools_execute_concurrently_preserving_order():
 
             with (
                 patch.object(engine.registry, "dispatch", side_effect=slow_dispatch),
+                patch.object(engine, "_dispatch_tool_calls", side_effect=timed_batch),
                 patch.object(engine.orchestrator_client, "chat_react", new_callable=AsyncMock) as mock_react,
             ):
                 mock_react.side_effect = [turn1, turn2]
-                t0 = time.monotonic()
                 out = await engine.run("Lee los 3 archivos")
-                elapsed = time.monotonic() - t0
 
             assert "Leídos los 3 archivos." in out
-            # 3 lecturas de 0.12s en paralelo deben tomar ~0.12s, no >= 0.36s secuenciales
-            assert elapsed < 0.30
+            # 3 lecturas de 0.25s en paralelo deben tomar ~0.25s, nunca >= 0.75s secuenciales
+            assert batch_elapsed < 0.55
             assert any("Lectura paralela" in n for n in notes)
 
             saved = engine.session_store.load()
