@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
@@ -85,7 +86,7 @@ class ReadFileTool(BaseTool):
             "required": ["path"],
         }
 
-    async def execute(self, path: str, start_line: int = 1, max_lines: int = 200, **kwargs) -> str:
+    def _read_sync(self, path: str, start_line: int, max_lines: int) -> str:
         safe_path = _resolve_safe(self.workspace, path)
         if not safe_path.exists():
             return f"ERROR: El archivo '{path}' no existe."
@@ -117,6 +118,9 @@ class ReadFileTool(BaseTool):
             return result
         except Exception as e:
             return f"ERROR leyendo '{path}': {e}"
+
+    async def execute(self, path: str, start_line: int = 1, max_lines: int = 200, **kwargs) -> str:
+        return await asyncio.to_thread(self._read_sync, path, start_line, max_lines)
 
 
 class WriteFileTool(BaseTool):
@@ -238,7 +242,7 @@ class ListDirTool(BaseTool):
             },
         }
 
-    async def execute(self, path: str = ".", max_depth: int = 2, **kwargs) -> str:
+    def _list_sync(self, path: str, max_depth: int) -> str:
         safe_dir = _resolve_safe(self.workspace, path)
         if not safe_dir.exists():
             return f"ERROR: El directorio '{path}' no existe."
@@ -279,6 +283,9 @@ class ListDirTool(BaseTool):
             return f"(Directorio '{path}' vacío)"
         return f"--- Contenido de '{path}' ---\n" + "\n".join(entries)
 
+    async def execute(self, path: str = ".", max_depth: int = 2, **kwargs) -> str:
+        return await asyncio.to_thread(self._list_sync, path, max_depth)
+
 
 class GrepSearchTool(BaseTool):
     def __init__(self, workspace: Path):
@@ -304,7 +311,7 @@ class GrepSearchTool(BaseTool):
             "required": ["pattern"],
         }
 
-    async def execute(self, pattern: str, path: str = ".", max_results: int = 40, **kwargs) -> str:
+    def _grep_sync(self, pattern: str, path: str, max_results: int) -> str:
         safe_target = _resolve_safe(self.workspace, path)
         if not safe_target.exists():
             return f"ERROR: La ruta '{path}' no existe."
@@ -356,4 +363,7 @@ class GrepSearchTool(BaseTool):
         if not matches:
             return f"Sin coincidencias para '{pattern}' en '{path}'."
         return f"--- Coincidencias para '{pattern}' ({len(matches)}) ---\n" + "\n".join(matches)
+
+    async def execute(self, pattern: str, path: str = ".", max_results: int = 40, **kwargs) -> str:
+        return await asyncio.to_thread(self._grep_sync, pattern, path, max_results)
 

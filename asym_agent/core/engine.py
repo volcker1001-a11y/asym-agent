@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -240,33 +241,84 @@ class ReActEngine:
         tools_def = self.registry.get_definitions()
         last_failed_sig: Optional[str] = None
         repeat_fail_count = 0
+        last_completed_turn = start_turn - 1
 
         async with self.orchestrator_client, self.delegate_tool._client:
-            for turn in range(start_turn, end_turn + 1):
-                self.notify(f"--- Turno ReAct [{turn}/{end_turn}] ---")
+            try:
+                for turn in range(start_turn, end_turn + 1):
+                    self.notify(f"--- Turno ReAct [{turn}/{end_turn}] ---")
 
-                try:
-                    compacted = self._compact_messages(messages)
-                    wire_ready = self._inject_dynamic_state(compacted)
-                    response_msg = await self.orchestrator_client.chat_react(
-                        wire_ready,
-                        tools=tools_def,
-                        on_token=self.on_token,
-                    )
-                except Exception as e:
-                    err_msg = f"💥 Error en llamada al Orquestador: {e}"
-                    self.notify(err_msg)
-                    return err_msg
+                    try:
+                        compacted = self._compact_messages(messages)
+                        wire_ready = self._inject_dynamic_state(compacted)
+                        response_msg = await self.orchestrator_client.chat_react(
+                            wire_ready,
+                            tools=tools_def,
+                            on_token=self.on_token,
+                        )
+                    except Exception as e:
+                        err_msg = f"💥 Error en llamada al Orquestador: {e}"
+                        self.notify(err_msg)
+                        return err_msg
 
-                if self.on_token and response_msg.content:
-                    self.on_token("\n")
+                    if self.on_token and response_msg.content:
+                        self.on_token("\n")
 
-                messages.append(response_msg)
+                    messages.append(response_msg)
 
-                if response_msg.content and not self.on_token:
-                    self.notify(f"🧠 [Orquestador]:\n{response_msg.content}\n")
+                    if response_msg.content and not self.on_token:
+                        self.notify(f"🧠 [Orquestador]:\n{response_msg.content}\n")
 
-                if not response_msg.tool_calls:
+                    if not response_msg.tool_calls:
+                        persisted = self._compact_messages(messages, keep_recent=12, max_old_chars=600)
+                        self.session_store.save(
+                            SessionData(
+                                objective=objective,
+                                turn=turn,
+                                tasks=self.task_tracker.tasks,
+                                messages=persisted,
+                            )
+                        )
+                        self.notify(f"✅ Meta completada. {self._format_telemetry()}")
+                        return response_msg.content or "Objetivo completado sin mensaje final."
+
+                    observations = await self._dispatch_tool_calls(response_msg.tool_calls)
+
+                    for tool_call, obs in zip(response_msg.tool_calls, observations):
+                        fn_name = tool_call.function.name
+                        fn_args = tool_call.function.arguments
+
+                        sig = f"{fn_name}:{json.dumps(fn_args, sort_keys=True, ensure_ascii=False)}"
+                        is_err = obs.startswith(("ERROR", "ADVERTENCIA")) or (
+                            fn_name == "run_command" and "EXIT_CODE:" in obs and "EXIT_CODE: 0" not in obs
+                        )
+                        if is_err and sig == last_failed_sig:
+                            repeat_fail_count += 1
+                        elif is_err:
+                            last_failed_sig = sig
+                            repeat_fail_count = 1
+                        else:
+                            last_failed_sig = None
+                            repeat_fail_count = 0
+
+                        if repeat_fail_count >= 2:
+                            obs += (
+                                "\n\n[SISTEMA: Esta misma llamada falló consecutivamente. "
+                                "Cambia de estrategia, parámetros o divide la tarea en lugar de repetirla.]"
+                            )
+
+                        log_preview = obs[:400] + "..." if len(obs) > 400 else obs
+                        self.notify(f"👁️ [Observación]:\n{log_preview}\n")
+
+                        messages.append(
+                            Message(
+                                role=Role.TOOL,
+                                tool_call_id=tool_call.id,
+                                content=obs,
+                            )
+                        )
+
+                    last_completed_turn = turn
                     persisted = self._compact_messages(messages, keep_recent=12, max_old_chars=600)
                     self.session_store.save(
                         SessionData(
@@ -276,59 +328,58 @@ class ReActEngine:
                             messages=persisted,
                         )
                     )
-                    self.notify(f"✅ Meta completada. {self._format_telemetry()}")
-                    return response_msg.content or "Objetivo completado sin mensaje final."
-
-                for tool_call in response_msg.tool_calls:
-                    fn_name = tool_call.function.name
-                    fn_args = tool_call.function.arguments
-                    self.notify(f"⚙️ [Acción]: Invocando {fn_name}({fn_args})")
-
-                    obs = await self.registry.dispatch(fn_name, fn_args)
-
-                    sig = f"{fn_name}:{json.dumps(fn_args, sort_keys=True, ensure_ascii=False)}"
-                    is_err = obs.startswith(("ERROR", "ADVERTENCIA")) or (
-                        fn_name == "run_command" and "EXIT_CODE:" in obs and "EXIT_CODE: 0" not in obs
-                    )
-                    if is_err and sig == last_failed_sig:
-                        repeat_fail_count += 1
-                    elif is_err:
-                        last_failed_sig = sig
-                        repeat_fail_count = 1
-                    else:
-                        last_failed_sig = None
-                        repeat_fail_count = 0
-
-                    if repeat_fail_count >= 2:
-                        obs += (
-                            "\n\n[SISTEMA: Esta misma llamada falló consecutivamente. "
-                            "Cambia de estrategia, parámetros o divide la tarea en lugar de repetirla.]"
-                        )
-
-                    log_preview = obs[:400] + "..." if len(obs) > 400 else obs
-                    self.notify(f"👁️ [Observación]:\n{log_preview}\n")
-
-                    messages.append(
-                        Message(
-                            role=Role.TOOL,
-                            tool_call_id=tool_call.id,
-                            content=obs,
-                        )
-                    )
-
-                persisted = self._compact_messages(messages, keep_recent=12, max_old_chars=600)
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                sanitized = SessionStore._sanitize_messages(
+                    self._compact_messages(messages, keep_recent=12, max_old_chars=600)
+                )
                 self.session_store.save(
                     SessionData(
                         objective=objective,
-                        turn=turn,
+                        turn=max(0, last_completed_turn),
                         tasks=self.task_tracker.tasks,
-                        messages=persisted,
+                        messages=sanitized,
                     )
                 )
+                self.notify(f"\n⏹ Sesión guardada de forma segura tras interrupción (turno {max(0, last_completed_turn)}).")
+                raise
 
         final_msg = f"⚠️ Se alcanzó el límite máximo de {self.config.max_react_turns} turnos ReAct."
         self.notify(f"{final_msg} {self._format_telemetry()}")
         return final_msg
+
+    _READ_ONLY_TOOLS = frozenset({"read_file", "grep_search", "list_dir", "read_skill"})
+
+    async def _dispatch_tool_calls(self, tool_calls: List[ToolCall]) -> List[str]:
+        """Ejecuta lotes contiguos de herramientas solo-lectura en paralelo y las mutables en serie."""
+        results: List[str] = []
+        idx = 0
+        total = len(tool_calls)
+        while idx < total:
+            if tool_calls[idx].function.name in self._READ_ONLY_TOOLS:
+                batch: List[ToolCall] = []
+                while idx < total and tool_calls[idx].function.name in self._READ_ONLY_TOOLS:
+                    batch.append(tool_calls[idx])
+                    idx += 1
+                if len(batch) > 1:
+                    self.notify(
+                        f"⚡ [Lectura paralela]: {', '.join(tc.function.name for tc in batch)} ({len(batch)} llamadas)"
+                    )
+                    for tc in batch:
+                        self.notify(f"⚙️ [Acción]: Invocando {tc.function.name}({tc.function.arguments})")
+                    batch_obs = await asyncio.gather(
+                        *(self.registry.dispatch(tc.function.name, tc.function.arguments) for tc in batch)
+                    )
+                    results.extend(batch_obs)
+                else:
+                    tc = batch[0]
+                    self.notify(f"⚙️ [Acción]: Invocando {tc.function.name}({tc.function.arguments})")
+                    results.append(await self.registry.dispatch(tc.function.name, tc.function.arguments))
+            else:
+                tc = tool_calls[idx]
+                self.notify(f"⚙️ [Acción]: Invocando {tc.function.name}({tc.function.arguments})")
+                results.append(await self.registry.dispatch(tc.function.name, tc.function.arguments))
+                idx += 1
+        return results
 
     def _format_telemetry(self) -> str:
         o = getattr(self.orchestrator_client, "usage_stats", {})
