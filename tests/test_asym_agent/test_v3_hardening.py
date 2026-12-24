@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from asym_agent.core.engine import ReActEngine
 from asym_agent.core.environment import probe_environment
@@ -150,7 +153,8 @@ def test_terminal_strips_secrets_from_env():
             old_val = os.environ.get("DEEPSEEK_API_KEY")
             os.environ["DEEPSEEK_API_KEY"] = "sk-super-secret-value"
             try:
-                out = await tool.execute("python3 -c \"import os; print(os.getenv('DEEPSEEK_API_KEY', 'STRIPPED'))\"")
+                cmd = f'"{sys.executable}" -c "import os; print(os.getenv(\'DEEPSEEK_API_KEY\', \'STRIPPED\'))"'
+                out = await tool.execute(cmd)
                 assert "STRIPPED" in out
                 assert "sk-super-secret-value" not in out
             finally:
@@ -168,8 +172,11 @@ def test_filesystem_blocks_symlink_escape_and_broken_symlink():
             outside_file = Path(outside_td) / "secret.txt"
             outside_file.write_text("TOP_SECRET_OUTSIDE", encoding="utf-8")
             ws = Path(ws_td)
-            (ws / "leak.txt").symlink_to(outside_file)
-            (ws / "broken.txt").symlink_to(Path(outside_td) / "does_not_exist.txt")
+            try:
+                (ws / "leak.txt").symlink_to(outside_file)
+                (ws / "broken.txt").symlink_to(Path(outside_td) / "does_not_exist.txt")
+            except OSError:
+                pytest.skip("Symlinks no habilitados en este entorno (p. ej. Windows sin privilegios).")
             (ws / "ok.txt").write_text("SAFE_LOCAL", encoding="utf-8")
 
             lister = ListDirTool(ws)
@@ -211,8 +218,10 @@ def test_environment_probe_detects_manifests_and_local_venv():
     with tempfile.TemporaryDirectory() as td:
         ws = Path(td)
         (ws / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
-        (ws / ".venv" / "bin").mkdir(parents=True)
-        (ws / ".venv" / "bin" / "pytest").write_text("", encoding="utf-8")
+        bin_dir = "Scripts" if sys.platform == "win32" else "bin"
+        exe_name = "pytest.exe" if sys.platform == "win32" else "pytest"
+        (ws / ".venv" / bin_dir).mkdir(parents=True)
+        (ws / ".venv" / bin_dir / exe_name).write_text("", encoding="utf-8")
         info = probe_environment(ws)
         assert "pyproject.toml" in info
         assert ".venv" in info
@@ -277,9 +286,8 @@ def test_terminal_preserves_ssh_auth_sock_and_handles_background_pipe():
             os.environ["SSH_AUTH_SOCK"] = "/tmp/fake-ssh.sock"
             os.environ["DEEPSEEK_API_KEY"] = "sk-secret-xyz"
             try:
-                out = await tool.execute(
-                    "python3 -c \"import os; print(os.getenv('SSH_AUTH_SOCK'), os.getenv('DEEPSEEK_API_KEY', 'NO'))\""
-                )
+                cmd = f'"{sys.executable}" -c "import os; print(os.getenv(\'SSH_AUTH_SOCK\'), os.getenv(\'DEEPSEEK_API_KEY\', \'NO\'))"'
+                out = await tool.execute(cmd)
                 assert "/tmp/fake-ssh.sock NO" in out
             finally:
                 if old_ssh is None:
