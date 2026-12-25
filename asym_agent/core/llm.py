@@ -55,9 +55,17 @@ class AsyncLLMClient:
         self.usage_stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
         self.usage_stats["total_tokens"] += int(usage.get("total_tokens") or 0)
 
+    @staticmethod
+    def _create_async_client(timeout: Any) -> httpx.AsyncClient:
+        try:
+            return httpx.AsyncClient(timeout=timeout)
+        except ValueError:
+            logger.warning("Entorno de proxy inválido (ej. NO_PROXY IPv6); usando trust_env=False en httpx.")
+            return httpx.AsyncClient(timeout=timeout, trust_env=False)
+
     async def __aenter__(self) -> AsyncLLMClient:
         if self._shared_client is None or self._shared_client.is_closed:
-            self._shared_client = httpx.AsyncClient(timeout=self._timeout_config())
+            self._shared_client = self._create_async_client(self._timeout_config())
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -122,7 +130,7 @@ class AsyncLLMClient:
                         url, headers=headers, json=payload, timeout=self.timeout
                     )
                 else:
-                    async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    async with self._create_async_client(self.timeout) as client:
                         resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
@@ -203,7 +211,7 @@ class AsyncLLMClient:
                     )
                     client_ctx = None
                 else:
-                    client_ctx = httpx.AsyncClient(timeout=timeout_cfg)
+                    client_ctx = self._create_async_client(timeout_cfg)
                     client = await client_ctx.__aenter__()
                     stream_ctx = client.stream("POST", url, headers=headers, json=dict(payload))
 
@@ -371,7 +379,7 @@ class AsyncLLMClient:
                     )
                     client_ctx = None
                 else:
-                    client_ctx = httpx.AsyncClient(timeout=timeout_cfg)
+                    client_ctx = self._create_async_client(timeout_cfg)
                     client = await client_ctx.__aenter__()
                     stream_ctx = client.stream("POST", url, headers=headers, json=payload)
 
