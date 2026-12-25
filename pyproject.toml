@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "asym-agent"
-version = "0.1.0"
+version = "0.3.0"
 description = "Autonomous ReAct agent with asymmetric orchestrator-worker delegation."
 authors = [{ name = "Asym-Agent Contributors" }]
 license = { text = "MIT" }
@@ -15,8 +15,20 @@ dependencies = [
     "pydantic>=2.0.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.1.9",
+]
+
 [project.scripts]
 asym-agent = "asym_agent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["asym_agent*"]
+
+[tool.setuptools.package-data]
+asym_agent = ["skills/**/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/test_asym_agent"]

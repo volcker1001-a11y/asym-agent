@@ -25,13 +25,20 @@ def _load_dotenv(dotenv_path: Path = Path(".env")) -> None:
             os.environ[key] = val
 
 
+def _preparse_workspace(argv: list[str]) -> Path:
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--workspace", "-w", type=str, default=".")
+    known, _ = pre.parse_known_args(argv)
+    return Path(known.workspace).resolve()
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Asym-Agent: Autonomous ReAct Agent with Asymmetric Orchestrator-Worker Delegation."
     )
     subparsers = parser.add_subparsers(dest="command")
 
-    run_parser = subparsers.add_parser("run", help="Ejecuta un objetivo de desarrollo.")
+    run_parser = subparsers.add_parser("run", help="Ejecuta un objetivo autónomo en el workspace.")
     run_parser.add_argument("objective", type=str, help="Objetivo a realizar por el agente.")
     run_parser.add_argument("--workspace", "-w", type=str, default=".", help="Directorio de trabajo.")
     run_parser.add_argument("--max-turns", "-m", type=int, default=15, help="Límite de turnos ReAct.")
@@ -43,6 +50,7 @@ def parse_args():
     run_parser.add_argument("--worker-key", type=str, default=os.getenv("WORKER_API_KEY", "ollama"))
     run_parser.add_argument("--yes", "-y", action="store_true", help="Auto-aprobar comandos de terminal sin pedir confirmación.")
     run_parser.add_argument("--resume", "-r", action="store_true", help="Reanudar la última sesión guardada en el workspace.")
+    run_parser.add_argument("--no-verify", action="store_true", help="Omitir verificación automática de suite tras cada delegación.")
 
     return parser.parse_args()
 
@@ -53,7 +61,9 @@ def _ask_confirm(command: str) -> bool:
 
 
 async def run_cli():
-    _load_dotenv()
+    ws = _preparse_workspace(sys.argv[1:])
+    _load_dotenv(ws / ".env")
+    _load_dotenv(Path(".env"))
     args = parse_args()
     if not args.command or args.command != "run":
         print("Uso: asym-agent run \"Tu objetivo aquí\"")
@@ -75,6 +85,7 @@ async def run_cli():
         ),
         workspace=args.workspace,
         max_react_turns=args.max_turns,
+        verify_after_write=not args.no_verify,
     )
 
     engine = ReActEngine(

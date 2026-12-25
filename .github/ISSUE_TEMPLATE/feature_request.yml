@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Asym-Agent
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What limitation or use case does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should it work from the user or orchestrator perspective?
+    validations:
+      required: true

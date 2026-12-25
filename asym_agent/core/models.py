@@ -34,6 +34,8 @@ class Message(BaseModel):
         d: Dict[str, Any] = {"role": self.role.value}
         if self.content is not None:
             d["content"] = self.content
+        elif self.role == Role.ASSISTANT and not self.tool_calls:
+            d["content"] = ""
         if self.tool_calls:
             d["tool_calls"] = [
                 {
@@ -104,3 +106,4 @@ class AgentConfig(BaseModel):
     max_react_turns: int = 15
     strict_delegation: bool = True
     write_file_max_lines: int = 40
+    verify_after_write: bool = True
