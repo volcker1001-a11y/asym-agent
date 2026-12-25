@@ -25,6 +25,14 @@ class LLMError(Exception):
     pass
 
 
+class LLMTruncationError(LLMError):
+    """El modelo alcanzó el límite de max_tokens; conserva el texto parcial recibido."""
+
+    def __init__(self, message: str, partial_text: str = ""):
+        super().__init__(message)
+        self.partial_text = partial_text
+
+
 class AsyncLLMClient:
     """Cliente asíncrono con soporte de streaming SSE para LLMs compatibles con OpenAI."""
 
@@ -41,6 +49,7 @@ class AsyncLLMClient:
             "requests": 0,
             "retries": 0,
             "prompt_tokens": 0,
+            "cached_tokens": 0,
             "completion_tokens": 0,
             "total_tokens": 0,
         }
@@ -52,6 +61,13 @@ class AsyncLLMClient:
         if not isinstance(usage, dict):
             return
         self.usage_stats["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+        details = usage.get("prompt_tokens_details")
+        cached = 0
+        if isinstance(details, dict) and details.get("cached_tokens") is not None:
+            cached = int(details.get("cached_tokens") or 0)
+        elif usage.get("prompt_cache_hit_tokens") is not None:
+            cached = int(usage.get("prompt_cache_hit_tokens") or 0)
+        self.usage_stats["cached_tokens"] += cached
         self.usage_stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
         self.usage_stats["total_tokens"] += int(usage.get("total_tokens") or 0)
 
@@ -59,7 +75,7 @@ class AsyncLLMClient:
     def _create_async_client(timeout: Any) -> httpx.AsyncClient:
         try:
             return httpx.AsyncClient(timeout=timeout)
-        except ValueError:
+        except (ValueError, httpx.InvalidURL):
             logger.warning("Entorno de proxy inválido (ej. NO_PROXY IPv6); usando trust_env=False en httpx.")
             return httpx.AsyncClient(timeout=timeout, trust_env=False)
 
@@ -262,8 +278,9 @@ class AsyncLLMClient:
                         await client_ctx.__aexit__(None, None, None)
 
                 if finish_reason == "length":
-                    raise LLMError(
-                        f"Salida del worker truncada por límite de max_tokens ({self.max_tokens}) en {self.model}."
+                    raise LLMTruncationError(
+                        f"Salida del worker truncada por límite de max_tokens ({self.max_tokens}) en {self.model}.",
+                        partial_text="".join(parts),
                     )
                 if not saw_done and not parts and attempt < retries - 1:
                     last_err = LLMError(f"Stream vacío/cerrado sin [DONE] desde {url}")

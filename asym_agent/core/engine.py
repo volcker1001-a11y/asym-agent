@@ -243,7 +243,7 @@ class ReActEngine:
             "1. Si existe un skill relevante para la tarea, léelo primero con 'read_skill'.\n"
             "2. En tareas de varios pasos, usa 'manage_tasks' para mantener tu checklist viva, pero agrúpalo en el mismo turno junto con la siguiente acción productiva.\n"
             "3. Utiliza 'list_dir' y 'grep_search' para explorar el workspace antes de leer archivos.\n"
-            "4. Utiliza 'delegate_task' (con 'output_path' para escribir directo en disco) para generar artefactos, documentos o código con el worker. NO pruebes con 'write_file' si el archivo supera ~40 líneas: llama directamente a 'delegate_task' en el primer intento. Para modificar solo una sección de un archivo grande ya existente, usa 'delegate_task(mode=\"patch\", target_block=...)' o 'edit_file'.\n"
+            "4. Utiliza 'delegate_task' (con 'output_path' para escribir directo en disco) para generar artefactos, documentos o código con el worker. NO pruebes con 'write_file' si el archivo supera ~40 líneas ni uses 'run_command' (heredocs `cat <<`, `echo >`, etc.) para escribir código o evadir el límite de 'write_file': llama directamente a 'delegate_task' (o divide en base + 'mode=\"patch\"' si falla). Para modificar solo una sección de un archivo grande ya existente, usa 'delegate_task(mode=\"patch\", target_block=...)' o 'edit_file'.\n"
             "5. Si 'delegate_task' reportó 'sintaxis OK' y tus pruebas o verificación pasaron en verde, NO uses 'read_file' para releer archivos completos por inspección. Apóyate en el resumen estructural que devuelve 'delegate_task' y usa 'read_file' con rangos acotados únicamente ante un fallo o para consultar una firma faltante.\n"
             "6. Verifica tus resultados con comprobaciones reales adecuadas al tipo de tarea (ejecución, pruebas, validación de salida o inspección de servicio); no asumas éxito sin evidencia.\n"
             "7. Cuando hayas cumplido y verificado el objetivo completamente, entrega tu informe final."
@@ -346,6 +346,7 @@ class ReActEngine:
                                 turn=turn,
                                 tasks=self.task_tracker.tasks,
                                 messages=persisted,
+                                telemetry=self._collect_telemetry(),
                             )
                         )
                         self.notify(f"✅ Meta completada. {self._format_telemetry()}")
@@ -396,6 +397,7 @@ class ReActEngine:
                             turn=turn,
                             tasks=self.task_tracker.tasks,
                             messages=persisted,
+                            telemetry=self._collect_telemetry(),
                         )
                     )
             except (asyncio.CancelledError, KeyboardInterrupt):
@@ -408,6 +410,7 @@ class ReActEngine:
                         turn=max(0, last_completed_turn),
                         tasks=self.task_tracker.tasks,
                         messages=sanitized,
+                        telemetry=self._collect_telemetry(),
                     )
                 )
                 self.notify(f"\n⏹ Sesión guardada de forma segura tras interrupción (turno {max(0, last_completed_turn)}).")
@@ -451,10 +454,17 @@ class ReActEngine:
                 idx += 1
         return results
 
+    def _collect_telemetry(self) -> dict[str, dict[str, int]]:
+        return {
+            "orchestrator": dict(getattr(self.orchestrator_client, "usage_stats", {})),
+            "worker": dict(getattr(self.delegate_tool._client, "usage_stats", {})),
+        }
+
     def _format_telemetry(self) -> str:
         o = getattr(self.orchestrator_client, "usage_stats", {})
         w = getattr(self.delegate_tool._client, "usage_stats", {})
-        o_tok = f", {o.get('total_tokens', 0)} tok" if o.get("total_tokens", 0) else ""
+        o_cached = f" ({o.get('cached_tokens', 0)} cached)" if o.get("cached_tokens", 0) else ""
+        o_tok = f", {o.get('total_tokens', 0)} tok{o_cached}" if o.get("total_tokens", 0) else ""
         w_tok = f", {w.get('total_tokens', 0)} tok" if w.get("total_tokens", 0) else ""
         return (
             f"[Telemetría — Orquestador: {o.get('requests', 0)} reqs{o_tok} | "

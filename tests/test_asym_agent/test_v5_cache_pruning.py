@@ -6,8 +6,10 @@ import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from asym_agent.core.engine import ReActEngine
-from asym_agent.core.llm import AsyncLLMClient
+from asym_agent.core.llm import AsyncLLMClient, LLMTruncationError
 from asym_agent.core.models import (
     AgentConfig,
     FunctionCall,
@@ -16,6 +18,8 @@ from asym_agent.core.models import (
     Role,
     ToolCall,
 )
+from asym_agent.core.session import SessionData, SessionStore
+from asym_agent.tools.delegate import DelegateTaskTool
 
 
 def test_system_prefix_remains_byte_identical_across_turns():
@@ -208,12 +212,13 @@ def test_multi_delegation_wire_payload_drops_below_20k_chars():
 
 
 def test_llm_client_falls_back_to_trust_env_false_on_invalid_no_proxy():
+    assert not issubclass(httpx.InvalidURL, ValueError)
     calls = []
 
     def fake_async_client(**kwargs):
         calls.append(kwargs)
         if "trust_env" not in kwargs:
-            raise ValueError("Invalid port in NO_PROXY IPv6")
+            raise httpx.InvalidURL('Invalid port: ":1]"')
         return "CLIENT_OK"
 
     with patch("httpx.AsyncClient", side_effect=fake_async_client):
@@ -222,3 +227,118 @@ def test_llm_client_falls_back_to_trust_env_false_on_invalid_no_proxy():
     assert res == "CLIENT_OK"
     assert len(calls) == 2
     assert calls[1].get("trust_env") is False
+
+
+def test_delegation_log_records_task_description_and_failed_truncation():
+    async def _test():
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            tool = DelegateTaskTool(ModelEndpoint(model="worker", base_url="http://mock/v1"), workspace=ws)
+
+            with patch.object(tool._client, "generate_text", new_callable=AsyncMock) as mock_gen:
+                mock_gen.side_effect = LLMTruncationError(
+                    "Salida del worker truncada por límite de max_tokens (8192) en worker.",
+                    partial_text="<think>razonamiento sin cerrar",
+                )
+                fail_res = await tool.execute(
+                    task_description="Crea suite completa de pruebas para biblioteca.py",
+                    output_path="test_biblioteca.py",
+                )
+            assert fail_res.startswith("ERROR en delegación")
+            assert not (ws / "test_biblioteca.py").exists()
+
+            with patch.object(tool._client, "generate_text", new_callable=AsyncMock) as mock_gen:
+                mock_gen.return_value = "def ok():\n    return 1\n"
+                ok_res = await tool.execute(
+                    task_description="Crea módulo mínimo ok.py",
+                    output_path="ok.py",
+                )
+            assert ok_res.startswith("OK:")
+
+            lines = (ws / ".asym_delegation_log.jsonl").read_text(encoding="utf-8").splitlines()
+            assert len(lines) == 2
+            failed_entry = json.loads(lines[0])
+            ok_entry = json.loads(lines[1])
+            assert failed_entry["success"] is False
+            assert failed_entry["output_path"] == "test_biblioteca.py"
+            assert "suite completa de pruebas" in failed_entry["task_description"]
+            assert "truncada" in failed_entry.get("error", "")
+            assert ok_entry["success"] is True
+            assert ok_entry["output_path"] == "ok.py"
+            assert "módulo mínimo ok.py" in ok_entry["task_description"]
+
+    asyncio.run(_test())
+
+
+def test_delegate_auto_continues_on_truncation_and_deduplicates_overlap():
+    async def _test():
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            tool = DelegateTaskTool(ModelEndpoint(model="worker", base_url="http://mock/v1"), workspace=ws)
+
+            chunk1 = (
+                "```python\n"
+                "def uno():\n"
+                "    return 1\n\n"
+                "def dos():\n"
+                "    x = 1\n"
+                "    ret"  # corte a mitad de línea por max_tokens
+            )
+            chunk2 = (
+                "```python\n"
+                "def dos():\n"
+                "    x = 1\n"
+                "    return x + 1\n"
+                "```"
+            )
+            with patch.object(tool._client, "generate_text", new_callable=AsyncMock) as mock_gen:
+                mock_gen.side_effect = [
+                    LLMTruncationError("Salida truncada en tramo 1", partial_text=chunk1),
+                    chunk2,
+                ]
+                res = await tool.execute(
+                    task_description="Implementa uno y dos en calc.py",
+                    output_path="calc.py",
+                )
+
+            assert res.startswith("OK:")
+            assert "continuado automáticamente en 1 tramo(s)" in res
+            written = (ws / "calc.py").read_text(encoding="utf-8")
+            assert "def uno():" in written
+            assert written.count("def dos():") == 1
+            assert "return x + 1" in written
+
+            entry = json.loads((ws / ".asym_delegation_log.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            assert entry["success"] is True
+            assert entry["retries"] == 1
+
+    asyncio.run(_test())
+
+
+def test_session_persists_telemetry_and_cached_tokens():
+    client = AsyncLLMClient(ModelEndpoint(model="deepseek", base_url="http://mock/v1"))
+    client._record_usage(
+        {
+            "usage": {
+                "prompt_tokens": 1000,
+                "prompt_tokens_details": {"cached_tokens": 800},
+                "completion_tokens": 50,
+                "total_tokens": 1050,
+            }
+        }
+    )
+    assert client.usage_stats["cached_tokens"] == 800
+
+    with tempfile.TemporaryDirectory() as td:
+        store = SessionStore(Path(td))
+        store.save(
+            SessionData(
+                objective="Test telemetría",
+                turn=3,
+                telemetry={"orchestrator": dict(client.usage_stats)},
+            )
+        )
+        loaded = store.load()
+        assert loaded is not None
+        assert loaded.telemetry["orchestrator"]["cached_tokens"] == 800
+        assert loaded.telemetry["orchestrator"]["total_tokens"] == 1050

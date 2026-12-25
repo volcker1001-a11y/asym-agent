@@ -30,3 +30,14 @@
 - **`corrida-2-biblioteca` (wire payload final):** bajó de **35,971 chars** (v0.4) a **18,461 chars** (v0.5), cumpliendo `< 20,000` chars (**-48.7%**).
 - **`run_command` compactado:** conserva `EXIT_CODE: 0` y el resumen final de `pytest` (`FAILED ... | 1 failed, 7 passed in 0.09s`).
 - **`messages[0]`:** invariante byte a byte en todos los turnos de la sesión.
+
+---
+
+## Parche v0.5.1 (hallazgos de corrida real en vivo, PR #3)
+
+Tras la corrida real con Muse sobre `cfb658f` (donde la poda redujo `delegate_task` de **21,128 → 1,908 chars** y el historial de **41,079 → 30,475 chars**, logrando **9/9** tests), se corrigieron cuatro puntos reales:
+
+- `[x]` **`httpx.InvalidURL` en `_create_async_client()` (`asym_agent/core/llm.py`):** en `httpx`, `InvalidURL` hereda directo de `Exception` y no de `ValueError`; ahora se capturan ambos para activar `trust_env=False` ante `NO_PROXY` IPv6 inválido.
+- `[x]` **Trazabilidad completa en `.asym_delegation_log.jsonl` (`asym_agent/worker/capability_tracker.py`, `asym_agent/tools/delegate.py`):** guarda `task_description`, `output_path`, `mode` y `error`, e incluye delegaciones fallidas, truncadas o inline.
+- `[x]` **Continuación automática ante truncamiento + Directiva 4 anti-heredoc (`asym_agent/core/llm.py`, `asym_agent/tools/delegate.py`, `asym_agent/core/engine.py`):** `LLMTruncationError` conserva `.partial_text`, `DelegateTaskTool` reanuda hasta 2 tramos desde el ancla con deduplicación de líneas solapadas antes de validar sintaxis atómicamente, y la Directiva 4 prohíbe usar `run_command` heredocs para evadir `write_file`.
+- `[x]` **Telemetría persistente + `cached_tokens` (`asym_agent/core/llm.py`, `asym_agent/core/session.py`, `asym_agent/core/engine.py`):** captura hits de caché KV y guarda `telemetry` dentro de `.asym_session.json`.

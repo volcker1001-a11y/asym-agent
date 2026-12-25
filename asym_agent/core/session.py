@@ -5,7 +5,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from .models import Message, Role
@@ -19,6 +19,7 @@ class SessionData(BaseModel):
     turn: int = 0
     tasks: List[TaskItem] = Field(default_factory=list)
     messages: List[Message] = Field(default_factory=list)
+    telemetry: Dict[str, Any] = Field(default_factory=dict)
 
 
 class SessionStore:
