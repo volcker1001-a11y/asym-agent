@@ -408,15 +408,50 @@ class DelegateTaskTool(BaseTool):
         else:
             user_prompt += "Produce tu solución ahora:"
 
+        wants_json = bool((output_path and output_path.lower().endswith(".json")) or ("json" in output_format.lower()))
+        gen_kwargs: Dict[str, Any] = {}
+        if wants_json and mode != "patch":
+            gen_kwargs["response_format"] = {"type": "json_object"}
+
         if not output_path:
-            try:
-                raw = await self._client.generate_text(system_prompt, user_prompt)
-            except Exception as e:
-                return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
-            clean = _strip_thinking_blocks(raw)
-            if len(clean) > 6000:
-                clean = clean[:6000] + "\n... [SALIDA DEL WORKER ACOTADA A 6000 CHARS]"
-            return f"--- RESULTADO DEL OBRERO TÁCTICO ({self.worker_endpoint.model}) ---\n{clean}"
+            if not wants_json:
+                try:
+                    raw = await self._client.generate_text(system_prompt, user_prompt)
+                except Exception as e:
+                    return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
+                clean = _strip_thinking_blocks(raw)
+                if len(clean) > 6000:
+                    clean = clean[:6000] + "\n... [SALIDA DEL WORKER ACOTADA A 6000 CHARS]"
+                return f"--- RESULTADO DEL OBRERO TÁCTICO ({self.worker_endpoint.model}) ---\n{clean}"
+
+            # Modo JSON estructurado sin output_path: validar y autorreparar antes de devolver al Director
+            inline_prompt = user_prompt
+            total_attempts = 1 + max(0, self.max_syntax_retries)
+            last_json_err = ""
+            for attempt in range(1, total_attempts + 1):
+                try:
+                    raw = await self._client.generate_text(system_prompt, inline_prompt, **gen_kwargs)
+                except Exception as e:
+                    return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
+                clean = _strip_code_fences(raw, output_path="__inline__.json")
+                try:
+                    json.loads(clean)
+                    if len(clean) > 6000:
+                        clean = clean[:6000] + "\n... [SALIDA DEL WORKER ACOTADA A 6000 CHARS]"
+                    return f"--- RESULTADO DEL OBRERO TÁCTICO ({self.worker_endpoint.model}) ---\n{clean}"
+                except json.JSONDecodeError as je:
+                    last_json_err = f"JSON_ERROR (línea {je.lineno}): {je.msg}"
+                    if attempt < total_attempts:
+                        inline_prompt = (
+                            f"{user_prompt}\n\n"
+                            f"TU SALIDA ANTERIOR NO ES JSON VÁLIDO: {last_json_err}\n"
+                            f"Salida anterior:\n{clean[:2000]}\n\n"
+                            "Devuelve ÚNICAMENTE un JSON válido sin texto ni comentarios alrededor."
+                        )
+            return (
+                f"ADVERTENCIA: Obrero ({self.worker_endpoint.model}) no generó JSON válido "
+                f"tras {total_attempts} intentos -> {last_json_err}"
+            )
 
         if self.workspace is None:
             return "ERROR: 'output_path' especificado pero el tool no tiene workspace configurado."
@@ -459,7 +494,7 @@ class DelegateTaskTool(BaseTool):
 
         for attempt in range(1, total_attempts + 1):
             try:
-                result = await self._client.generate_text(system_prompt, prompt)
+                result = await self._client.generate_text(system_prompt, prompt, **gen_kwargs)
             except Exception as e:
                 return (
                     f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e} "

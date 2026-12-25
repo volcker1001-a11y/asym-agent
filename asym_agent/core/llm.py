@@ -160,7 +160,13 @@ class AsyncLLMClient:
 
         raise LLMError(f"Reintentos agotados ({retries}) para {url}: {last_err}")
 
-    async def generate_text(self, system_prompt: str, user_prompt: str, retries: int = 3) -> str:
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        retries: int = 3,
+        response_format: Optional[Dict[str, Any]] = None,
+    ) -> str:
         """
         Generación directa texto a texto vía streaming SSE (ideal para workers locales como Ollama/llama.cpp).
         Al usar streaming, el timeout aplica por inactividad entre tokens y no por duración total.
@@ -177,6 +183,8 @@ class AsyncLLMClient:
             "max_tokens": self.max_tokens,
             "stream": True,
         }
+        if response_format is not None:
+            payload["response_format"] = response_format
 
         timeout_cfg = self._timeout_config()
         last_err: Optional[Exception] = None
@@ -191,19 +199,24 @@ class AsyncLLMClient:
             try:
                 if self._shared_client is not None and not self._shared_client.is_closed:
                     stream_ctx = self._shared_client.stream(
-                        "POST", url, headers=headers, json=payload, timeout=timeout_cfg
+                        "POST", url, headers=headers, json=dict(payload), timeout=timeout_cfg
                     )
                     client_ctx = None
                 else:
                     client_ctx = httpx.AsyncClient(timeout=timeout_cfg)
                     client = await client_ctx.__aenter__()
-                    stream_ctx = client.stream("POST", url, headers=headers, json=payload)
+                    stream_ctx = client.stream("POST", url, headers=headers, json=dict(payload))
 
                 try:
                     async with stream_ctx as resp:
                         if resp.status_code >= 400:
                             body = await resp.aread()
                             msg = f"HTTP {resp.status_code} desde {url}: {body.decode('utf-8', errors='replace')}"
+                            if resp.status_code in (400, 422) and "response_format" in payload and attempt < retries - 1:
+                                logger.info("Endpoint %s rechazó response_format; reintentando sin él.", self.model)
+                                payload.pop("response_format", None)
+                                last_err = LLMError(msg)
+                                continue
                             if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < retries - 1:
                                 last_err = LLMError(msg)
                                 await asyncio.sleep(1.5 * (attempt + 1))

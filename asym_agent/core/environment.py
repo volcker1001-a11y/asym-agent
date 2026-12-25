@@ -114,15 +114,20 @@ def _detect_global_runtimes() -> List[str]:
 
 
 def _probe_local_services() -> List[str]:
-    """Comprueba rápidamente puertos locales estándar (loopback) de servicios conocidos."""
-    active: List[str] = []
-    for port, label in _COMMON_SERVICES:
+    """Comprueba rápidamente en paralelo puertos locales estándar (loopback) de servicios conocidos."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _check(item: tuple[int, str]) -> str | None:
+        port, label = item
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.05):
-                active.append(f"{label} (127.0.0.1:{port})")
+                return f"{label} (127.0.0.1:{port})"
         except OSError:
-            continue
-    return active
+            return None
+
+    with ThreadPoolExecutor(max_workers=len(_COMMON_SERVICES)) as pool:
+        results = list(pool.map(_check, _COMMON_SERVICES))
+    return [r for r in results if r]
 
 
 def probe_environment(workspace: Path) -> str:
