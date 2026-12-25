@@ -7,8 +7,8 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from ..core.llm import AsyncLLMClient
+from typing import Any, Dict, List, Optional, Tuple
+from ..core.llm import AsyncLLMClient, LLMTruncationError
 from ..core.models import ModelEndpoint
 from ..verification.post_write_check import async_run_post_write_verification
 from ..worker.capability_tracker import log_delegation
@@ -219,6 +219,61 @@ def _strip_code_fences(text: str, output_path: Optional[str] = None) -> str:
     return stripped
 
 
+def _strip_partial_code_chunk(raw_text: str, output_path: Optional[str] = None, *, is_continuation: bool = False) -> str:
+    """
+    Limpia bloques <think> y fences externos sin destruir la indentación inicial cuando se continúa un fragmento.
+    """
+    cleaned = _THINK_BLOCK_RE.sub("", raw_text)
+    if "<think>" in cleaned.lower() and "</think>" not in cleaned.lower():
+        cleaned = cleaned.split("<think>", 1)[0]
+
+    # Eliminar solo saltos iniciales antes de un fence de apertura, conservando espacios de indentación si no hay fence
+    lstripped = cleaned.lstrip("\r\n")
+    is_markdown = bool(output_path and output_path.lower().endswith((".md", ".markdown")))
+    if is_markdown and not is_continuation:
+        fence_open = re.match(r"^(?:[^\r\n]{0,120}\r?\n)?(`{3,})(?:markdown|md)\s*\r?\n", lstripped, re.IGNORECASE)
+    else:
+        fence_open = re.match(r"^(?:[^\r\n]{0,120}\r?\n)?(`{3,})[a-zA-Z0-9_+-]*[^\r\n]*\r?\n", lstripped)
+
+    if fence_open:
+        cleaned = lstripped[fence_open.end() :]
+    elif not is_continuation:
+        cleaned = cleaned.lstrip()
+
+    cleaned = re.sub(r"\r?\n`{3,}\s*$", "", cleaned)
+    return cleaned
+
+
+def _merge_continuation(prefix: str, chunk: str) -> str:
+    """Une el prefijo guardado y la continuación deduplicando hasta 15 líneas solapadas en la frontera."""
+    prefix_body = prefix.rstrip("\r\n")
+    prefix_lines = prefix_body.splitlines()
+    chunk_lines = chunk.splitlines()
+
+    if not prefix_lines:
+        return chunk
+    if not chunk_lines:
+        return prefix_body
+
+    best_overlap = 0
+    start_offset = 0
+    for offset in (0, 1) if chunk_lines[0] == "" and len(chunk_lines) > 1 else (0,):
+        tail_slice = chunk_lines[offset:]
+        max_k = min(15, len(prefix_lines), len(tail_slice))
+        for k in range(max_k, 0, -1):
+            if [ln.rstrip() for ln in prefix_lines[-k:]] == [ln.rstrip() for ln in tail_slice[:k]]:
+                best_overlap = k
+                start_offset = offset
+                break
+        if best_overlap > 0:
+            break
+
+    remainder = chunk_lines[start_offset + best_overlap :]
+    if not remainder:
+        return prefix_body
+    return prefix_body + "\n" + "\n".join(remainder)
+
+
 def _summarize_artifact(dest_path: Path, content: str) -> str:
     """Extrae un resumen estructural compacto a costo $0 para evitar ceguera del Director."""
     ext = dest_path.suffix.lower()
@@ -272,15 +327,19 @@ class DelegateTaskTool(BaseTool):
         workspace: Optional[Path] = None,
         max_syntax_retries: int = 2,
         verify_after_write: bool = False,
+        max_truncation_continuations: int = 2,
     ):
         self.worker_endpoint = worker_endpoint
         self.workspace = workspace
         self.max_syntax_retries = max_syntax_retries
         self.verify_after_write = verify_after_write
+        self.max_truncation_continuations = max_truncation_continuations
         self._client = AsyncLLMClient(worker_endpoint)
 
     @staticmethod
     def _task_type_for(output_path: str) -> str:
+        if not output_path:
+            return "inline"
         suffix = Path(output_path).suffix.lower()
         return {
             ".py": "python",
@@ -301,8 +360,18 @@ class DelegateTaskTool(BaseTool):
             ".yml": "yaml",
         }.get(suffix, "otro")
 
-    def _log(self, output_path: str, input_size: int, output_size: int, success: bool, retries: int) -> None:
-        """Alimenta la tarjeta de capacidades; un fallo de registro nunca rompe la delegación."""
+    def _log(
+        self,
+        output_path: str,
+        input_size: int,
+        output_size: int,
+        success: bool,
+        retries: int,
+        task_description: str = "",
+        mode: str = "write",
+        error: str = "",
+    ) -> None:
+        """Alimenta la tarjeta de capacidades y guarda el encargo completo; un fallo de registro nunca rompe la delegación."""
         if self.workspace is None:
             return
         try:
@@ -314,9 +383,68 @@ class DelegateTaskTool(BaseTool):
                 success=success,
                 retries=retries,
                 model=self.worker_endpoint.model,
+                output_path=output_path,
+                task_description=task_description,
+                mode=mode,
+                error=error,
             )
         except Exception:
             pass
+
+    async def _generate_with_truncation_recovery(
+        self,
+        system_prompt: str,
+        prompt: str,
+        output_path: Optional[str],
+        gen_kwargs: Dict[str, Any],
+    ) -> Tuple[str, int]:
+        """
+        Ejecuta generate_text y, si el worker alcanza max_tokens conservando texto útil,
+        continúa automáticamente desde las últimas líneas completas sin repetir el inicio.
+        """
+        try:
+            return await self._client.generate_text(system_prompt, prompt, **gen_kwargs), 0
+        except LLMTruncationError as exc:
+            if self.max_truncation_continuations <= 0:
+                raise
+            assembled = _strip_partial_code_chunk(exc.partial_text, output_path=output_path, is_continuation=False)
+            if not assembled.strip():
+                raise
+            if "\n" in assembled:
+                assembled = assembled.rsplit("\n", 1)[0]
+
+            cont_kwargs = {k: v for k, v in gen_kwargs.items() if k != "response_format"}
+            for cont_idx in range(1, self.max_truncation_continuations + 1):
+                anchor = "\n".join(assembled.splitlines()[-30:])
+                cont_prompt = (
+                    f"{prompt}\n\n"
+                    "TU SALIDA ANTERIOR SE TRUNCÓ POR LÍMITE DE TOKENS. YA SE GUARDÓ EL PREFIJO HASTA ESTAS ÚLTIMAS LÍNEAS:\n"
+                    f"```text\n{anchor}\n```\n\n"
+                    "Continúa EXACTAMENTE desde la línea inmediatamente siguiente al final del fragmento anterior hasta completar el artefacto. "
+                    "NO repitas el inicio ni agregues explicaciones."
+                )
+                try:
+                    next_raw = await self._client.generate_text(system_prompt, cont_prompt, **cont_kwargs)
+                    next_clean = _strip_partial_code_chunk(next_raw, output_path=output_path, is_continuation=True)
+                    if next_clean.strip():
+                        assembled = _merge_continuation(assembled, next_clean)
+                    return assembled, cont_idx
+                except LLMTruncationError as exc_next:
+                    next_clean = _strip_partial_code_chunk(
+                        exc_next.partial_text, output_path=output_path, is_continuation=True
+                    )
+                    if not next_clean.strip():
+                        raise LLMTruncationError(str(exc_next), partial_text=assembled) from exc_next
+                    if cont_idx < self.max_truncation_continuations and "\n" in next_clean:
+                        next_clean = next_clean.rsplit("\n", 1)[0]
+                    assembled = _merge_continuation(assembled, next_clean)
+                    if cont_idx == self.max_truncation_continuations:
+                        raise LLMTruncationError(
+                            f"{exc_next} (truncado nuevamente tras {cont_idx} continuaciones automáticas; "
+                            "divide en módulos más pequeños o usa mode='patch')",
+                            partial_text=assembled,
+                        ) from exc_next
+            raise exc
 
     @property
     def name(self) -> str:
@@ -413,13 +541,34 @@ class DelegateTaskTool(BaseTool):
         if wants_json and mode != "patch":
             gen_kwargs["response_format"] = {"type": "json_object"}
 
+        input_size = len(task_description) + len(context_snippet)
+
         if not output_path:
             if not wants_json:
                 try:
                     raw = await self._client.generate_text(system_prompt, user_prompt)
                 except Exception as e:
+                    self._log(
+                        "",
+                        input_size,
+                        len(getattr(e, "partial_text", "")),
+                        success=False,
+                        retries=0,
+                        task_description=task_description,
+                        mode="inline",
+                        error=str(e),
+                    )
                     return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
                 clean = _strip_thinking_blocks(raw)
+                self._log(
+                    "",
+                    input_size,
+                    len(clean),
+                    success=True,
+                    retries=0,
+                    task_description=task_description,
+                    mode="inline",
+                )
                 if len(clean) > 6000:
                     clean = clean[:6000] + "\n... [SALIDA DEL WORKER ACOTADA A 6000 CHARS]"
                 return f"--- RESULTADO DEL OBRERO TÁCTICO ({self.worker_endpoint.model}) ---\n{clean}"
@@ -432,10 +581,29 @@ class DelegateTaskTool(BaseTool):
                 try:
                     raw = await self._client.generate_text(system_prompt, inline_prompt, **gen_kwargs)
                 except Exception as e:
+                    self._log(
+                        "",
+                        input_size,
+                        len(getattr(e, "partial_text", "")),
+                        success=False,
+                        retries=attempt - 1,
+                        task_description=task_description,
+                        mode="inline",
+                        error=str(e),
+                    )
                     return f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e}"
                 clean = _strip_code_fences(raw, output_path="__inline__.json")
                 try:
                     json.loads(clean)
+                    self._log(
+                        "",
+                        input_size,
+                        len(clean),
+                        success=True,
+                        retries=attempt - 1,
+                        task_description=task_description,
+                        mode="inline",
+                    )
                     if len(clean) > 6000:
                         clean = clean[:6000] + "\n... [SALIDA DEL WORKER ACOTADA A 6000 CHARS]"
                     return f"--- RESULTADO DEL OBRERO TÁCTICO ({self.worker_endpoint.model}) ---\n{clean}"
@@ -448,6 +616,16 @@ class DelegateTaskTool(BaseTool):
                             f"Salida anterior:\n{clean[:2000]}\n\n"
                             "Devuelve ÚNICAMENTE un JSON válido sin texto ni comentarios alrededor."
                         )
+            self._log(
+                "",
+                input_size,
+                0,
+                success=False,
+                retries=total_attempts - 1,
+                task_description=task_description,
+                mode="inline",
+                error=last_json_err,
+            )
             return (
                 f"ADVERTENCIA: Obrero ({self.worker_endpoint.model}) no generó JSON válido "
                 f"tras {total_attempts} intentos -> {last_json_err}"
@@ -458,6 +636,16 @@ class DelegateTaskTool(BaseTool):
         try:
             safe_dest = _resolve_safe(self.workspace, output_path)
         except PermissionError as e:
+            self._log(
+                output_path,
+                input_size,
+                0,
+                success=False,
+                retries=0,
+                task_description=task_description,
+                mode=mode,
+                error=str(e),
+            )
             return f"ERROR de seguridad en output_path: {e}"
 
         existing_content: Optional[str] = None
@@ -470,16 +658,30 @@ class DelegateTaskTool(BaseTool):
                 existing_content = None
 
         if mode == "patch":
+            patch_err: Optional[str] = None
             if not target_block:
-                return "ERROR: mode='patch' requiere 'target_block' con el fragmento exacto a reemplazar."
-            if existing_content is None:
-                return f"ERROR: mode='patch' requiere que '{output_path}' exista previamente."
-            occurrences = existing_content.count(target_block)
-            if occurrences != 1:
-                return (
-                    f"ERROR en mode='patch': 'target_block' aparece {occurrences} veces en '{output_path}' "
-                    "(debe aparecer exactamente 1 vez)."
+                patch_err = "ERROR: mode='patch' requiere 'target_block' con el fragmento exacto a reemplazar."
+            elif existing_content is None:
+                patch_err = f"ERROR: mode='patch' requiere que '{output_path}' exista previamente."
+            else:
+                occurrences = existing_content.count(target_block)
+                if occurrences != 1:
+                    patch_err = (
+                        f"ERROR en mode='patch': 'target_block' aparece {occurrences} veces en '{output_path}' "
+                        "(debe aparecer exactamente 1 vez)."
+                    )
+            if patch_err:
+                self._log(
+                    output_path,
+                    input_size,
+                    0,
+                    success=False,
+                    retries=0,
+                    task_description=task_description,
+                    mode=mode,
+                    error=patch_err,
                 )
+                return patch_err
 
         allow_shrink = any(
             kw in task_description.lower()
@@ -491,17 +693,32 @@ class DelegateTaskTool(BaseTool):
         line_count = 0
         syntax_err: Optional[str] = None
         clean_content = ""
+        total_continuations = 0
 
         for attempt in range(1, total_attempts + 1):
             try:
-                result = await self._client.generate_text(system_prompt, prompt, **gen_kwargs)
+                result, cont_used = await self._generate_with_truncation_recovery(
+                    system_prompt, prompt, output_path=output_path, gen_kwargs=gen_kwargs
+                )
+                total_continuations += cont_used
             except Exception as e:
+                partial_len = len(getattr(e, "partial_text", ""))
+                self._log(
+                    output_path,
+                    input_size,
+                    partial_len,
+                    success=False,
+                    retries=(attempt - 1) + total_continuations,
+                    task_description=task_description,
+                    mode=mode,
+                    error=str(e),
+                )
                 return (
                     f"ERROR en delegación a worker '{self.worker_endpoint.model}': {e} "
                     f"(el archivo '{output_path}' NO fue modificado)."
                 )
 
-            candidate_piece = _strip_code_fences(result, output_path=output_path)
+            candidate_piece = result if cont_used > 0 else _strip_code_fences(result, output_path=output_path)
 
             if mode == "patch" and existing_content is not None and target_block is not None:
                 if not candidate_piece.strip():
@@ -550,12 +767,20 @@ class DelegateTaskTool(BaseTool):
 
                 self._log(
                     output_path,
-                    len(task_description) + len(context_snippet),
+                    input_size,
                     len(clean_content),
                     success=verify_ok,
-                    retries=attempt - 1,
+                    retries=(attempt - 1) + total_continuations,
+                    task_description=task_description,
+                    mode=mode,
+                    error="" if verify_ok else verify_note.strip(),
                 )
-                extra = f", tras {attempt - 1} reintento(s) local(es)" if attempt > 1 else ""
+                extra_parts: List[str] = []
+                if total_continuations > 0:
+                    extra_parts.append(f"continuado automáticamente en {total_continuations} tramo(s)")
+                if attempt > 1:
+                    extra_parts.append(f"tras {attempt - 1} reintento(s) local(es)")
+                extra = f", {', '.join(extra_parts)}" if extra_parts else ""
                 struct_summary = _summarize_artifact(safe_dest, clean_content)
                 return (
                     f"OK: Obrero ({self.worker_endpoint.model}) escribió directamente en '{output_path}' "
@@ -582,10 +807,13 @@ class DelegateTaskTool(BaseTool):
         # Agotados los intentos: NUNCA sobrescribir el archivo destino con contenido roto.
         self._log(
             output_path,
-            len(task_description) + len(context_snippet),
+            input_size,
             len(clean_content),
             success=False,
-            retries=total_attempts - 1,
+            retries=(total_attempts - 1) + total_continuations,
+            task_description=task_description,
+            mode=mode,
+            error=syntax_err or "static_validation_failed",
         )
         return (
             f"ADVERTENCIA: Obrero ({self.worker_endpoint.model}) falló la validación estática para '{output_path}' "

@@ -34,19 +34,28 @@ def log_delegation(
     success: bool,
     retries: int,
     model: str = "",
+    output_path: str = "",
+    task_description: str = "",
+    mode: str = "write",
+    error: str = "",
 ) -> None:
-    """Registra una delegación para ajustar el perfil del obrero."""
+    """Registra una delegación (exitosa o fallida) junto con el encargo completo en disco."""
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "model": model,
         "task_type": task_type,
+        "output_path": output_path,
+        "mode": mode,
+        "task_description": task_description,
         "input_size": input_size,
         "output_size": output_size,
         "success": success,
         "retries": retries,
     }
+    if error:
+        entry["error"] = error[:400]
     with open(_log_path(workspace), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def generate_capability_card(workspace: Path, last_n: int = 50, model: str = "") -> str:

@@ -88,24 +88,34 @@ class ReActEngine:
                     total += len(tc.function.name) + len(json.dumps(tc.function.arguments, ensure_ascii=False))
         return total
 
+    @staticmethod
+    def _compact_tool_text(fn_name: str, content: str, prefix_label: str = "Salida antigua compactada") -> str:
+        if fn_name == "run_command":
+            first_line = content.splitlines()[0].strip() if content.strip() else "EXIT_CODE: ?"
+            tail = content[-240:].strip().replace("\n", " | ")
+            return f"[{prefix_label} ({len(content)} chars) | {first_line} | ... {tail}]"
+        preview = content[:150].replace("\n", " ")
+        return f"[{prefix_label} ({len(content)} chars): {preview}...]"
+
     @classmethod
     def _compact_messages(
         cls,
         messages: List[Message],
         keep_recent: int = 6,
         max_old_chars: int = 300,
-        max_old_arg_chars: int = 1200,
+        max_old_arg_chars: int = 600,
         max_context_chars: int = 120_000,
     ) -> List[Message]:
         """
-        Compacta salidas y argumentos antiguos de herramientas y aplica tope de presupuesto global
-        (max_context_chars), preservando pares tool_call / tool_call_id e instrucciones read_skill.
+        Compacta salidas y argumentos antiguos de herramientas por tipo y aplica tope de presupuesto global,
+        preservando pares tool_call / tool_call_id, instrucciones read_skill y texto del Director.
         """
-        # Identificar IDs de llamadas a read_skill para no borrar sus instrucciones del contexto
         preserved_tool_ids: Set[str] = set()
+        tool_name_by_id: dict[str, str] = {}
         for msg in messages:
             if msg.role == Role.ASSISTANT and msg.tool_calls:
                 for tc in msg.tool_calls:
+                    tool_name_by_id[tc.id] = tc.function.name
                     if tc.function.name == "read_skill":
                         preserved_tool_ids.add(tc.id)
 
@@ -116,12 +126,12 @@ class ReActEngine:
                 if msg.tool_call_id and msg.tool_call_id in preserved_tool_ids:
                     compacted.append(msg)
                     continue
-                preview = msg.content[:150].replace("\n", " ")
+                fn_name = tool_name_by_id.get(msg.tool_call_id or "", "")
                 compacted.append(
                     Message(
                         role=msg.role,
                         tool_call_id=msg.tool_call_id,
-                        content=f"[Salida antigua compactada ({len(msg.content)} chars): {preview}...]",
+                        content=cls._compact_tool_text(fn_name, msg.content, "Salida antigua compactada"),
                     )
                 )
             elif 2 <= idx < cutoff and msg.role == Role.ASSISTANT and msg.tool_calls:
@@ -129,7 +139,7 @@ class ReActEngine:
                 changed = False
                 for tc in msg.tool_calls:
                     args = dict(tc.function.arguments)
-                    for key in ("content", "context_snippet", "target", "replacement", "target_block"):
+                    for key in ("task_description", "content", "context_snippet", "target", "replacement", "target_block"):
                         val = args.get(key)
                         if isinstance(val, str) and len(val) > max_old_arg_chars:
                             args[key] = f"[Argumento '{key}' compactado ({len(val)} chars)]"
@@ -148,7 +158,7 @@ class ReActEngine:
             else:
                 compacted.append(msg)
 
-        # Guardia de presupuesto global: si lecturas recientes aún desbordan, compacta las más viejas dentro de keep_recent
+        # Guardia de presupuesto global: compactar primero cargas de herramientas (salidas, luego args)
         if cls._estimate_chars(compacted) > max_context_chars and len(compacted) > 3:
             for idx in range(2, len(compacted) - 1):
                 if cls._estimate_chars(compacted) <= max_context_chars:
@@ -157,13 +167,61 @@ class ReActEngine:
                 if msg.role == Role.TOOL and msg.content and len(msg.content) > max_old_chars:
                     if msg.tool_call_id and msg.tool_call_id in preserved_tool_ids:
                         continue
-                    preview = msg.content[:150].replace("\n", " ")
+                    fn_name = tool_name_by_id.get(msg.tool_call_id or "", "")
                     compacted[idx] = Message(
                         role=msg.role,
                         tool_call_id=msg.tool_call_id,
-                        content=f"[Salida compactada por presupuesto ({len(msg.content)} chars): {preview}...]",
+                        content=cls._compact_tool_text(fn_name, msg.content, "Salida compactada por presupuesto"),
                     )
         return compacted
+
+    @staticmethod
+    def _prune_completed_turn(assistant_msg: Message, observations: List[str]) -> Message:
+        """
+        Poda inmediatamente al cierre del turno los argumentos pesados de delegaciones cumplidas
+        (output_path con OK:) y de write_file rechazados, para mantener un historial compacto e
+        inmutable desde el siguiente turno (compatible con KV prefix caching).
+        """
+        if not assistant_msg.tool_calls:
+            return assistant_msg
+
+        new_tcs: List[ToolCall] = []
+        changed = False
+        for tc, obs in zip(assistant_msg.tool_calls, observations):
+            fn = tc.function.name
+            args = dict(tc.function.arguments)
+            if fn == "delegate_task" and args.get("output_path") and obs.startswith("OK:"):
+                out_path = args["output_path"]
+                td = args.get("task_description")
+                if isinstance(td, str) and len(td) > 200:
+                    head = td[:140].replace("\n", " ")
+                    args["task_description"] = f"[Delegación cumplida -> {out_path} ({len(td)} chars): {head}...]"
+                    changed = True
+                cs = args.get("context_snippet")
+                if isinstance(cs, str) and len(cs) > 120:
+                    args["context_snippet"] = f"[Contexto podado ({len(cs)} chars)]"
+                    changed = True
+                tb = args.get("target_block")
+                if isinstance(tb, str) and len(tb) > 200:
+                    args["target_block"] = f"[Bloque podado ({len(tb)} chars)]"
+                    changed = True
+            elif fn == "write_file" and obs.startswith("ERROR DE CONTRATO ASIMÉTRICO"):
+                content = args.get("content")
+                if isinstance(content, str) and len(content) > 200:
+                    args["content"] = f"[Contenido rechazado por límite de líneas ({len(content)} chars)]"
+                    changed = True
+
+            new_tcs.append(
+                ToolCall(
+                    id=tc.id,
+                    type=tc.type,
+                    function=FunctionCall(name=fn, arguments=args),
+                )
+            )
+
+        if not changed:
+            return assistant_msg
+        return Message(role=assistant_msg.role, content=assistant_msg.content, tool_calls=new_tcs)
 
     def _detect_environment(self) -> str:
         return probe_environment(self.workspace)
@@ -171,37 +229,47 @@ class ReActEngine:
     def _build_system_prompt(self) -> str:
         skills_catalog = self.skill_registry.catalog_summary()
         env_info = self._detect_environment()
+        capability_card = generate_capability_card(self.workspace, model=self.config.worker.model)
+        capability_block = f"\n{capability_card}\n" if capability_card else ""
         return (
             "Eres un agente autónomo generalista de resolución de tareas y orquestación técnica (Asym-Agent).\n"
             "Operas en un bucle continuo ReAct (Percepción -> Razonamiento -> Acción -> Observación).\n\n"
             f"Workspace actual: {self.workspace}\n"
             f"{env_info}\n"
             "REGLA DE ENTORNO: Reutiliza siempre las herramientas, entornos virtuales, servicios activos y librerías ya instalados; no reinventes utilidades ni instales duplicados innecesarios.\n\n"
-            f"SKILLS DISPONIBLES (usa 'read_skill' si el objetivo corresponde a uno):\n{skills_catalog}\n\n"
+            f"SKILLS DISPONIBLES (usa 'read_skill' si el objetivo corresponde a uno):\n{skills_catalog}\n"
+            f"{capability_block}\n"
             "DIRECTIVAS OPERATIVAS:\n"
             "1. Si existe un skill relevante para la tarea, léelo primero con 'read_skill'.\n"
             "2. En tareas de varios pasos, usa 'manage_tasks' para mantener tu checklist viva, pero agrúpalo en el mismo turno junto con la siguiente acción productiva.\n"
             "3. Utiliza 'list_dir' y 'grep_search' para explorar el workspace antes de leer archivos.\n"
-            "4. Utiliza 'delegate_task' (con 'output_path' para escribir directo en disco) para generar artefactos extensos, documentos o código con el worker. Para modificar solo una sección de un archivo grande ya existente, usa 'delegate_task(mode=\"patch\", target_block=...)' o 'edit_file' en lugar de reescribir todo.\n"
-            "5. Apóyate en el resumen estructural (símbolos/enlaces/IDs) que devuelve 'delegate_task' para evitar lecturas innecesarias; usa 'read_file' solo con rangos acotados cuando necesites diagnosticar un fallo o verificar un contrato exacto.\n"
+            "4. Utiliza 'delegate_task' (con 'output_path' para escribir directo en disco) para generar artefactos, documentos o código con el worker. NO pruebes con 'write_file' si el archivo supera ~40 líneas ni uses 'run_command' (heredocs `cat <<`, `echo >`, etc.) para escribir código o evadir el límite de 'write_file': llama directamente a 'delegate_task' (o divide en base + 'mode=\"patch\"' si falla). Para modificar solo una sección de un archivo grande ya existente, usa 'delegate_task(mode=\"patch\", target_block=...)' o 'edit_file'.\n"
+            "5. Si 'delegate_task' reportó 'sintaxis OK' y tus pruebas o verificación pasaron en verde, NO uses 'read_file' para releer archivos completos por inspección. Apóyate en el resumen estructural que devuelve 'delegate_task' y usa 'read_file' con rangos acotados únicamente ante un fallo o para consultar una firma faltante.\n"
             "6. Verifica tus resultados con comprobaciones reales adecuadas al tipo de tarea (ejecución, pruebas, validación de salida o inspección de servicio); no asumas éxito sin evidencia.\n"
             "7. Cuando hayas cumplido y verificado el objetivo completamente, entrega tu informe final."
         )
 
     def _inject_dynamic_state(self, messages: List[Message]) -> List[Message]:
-        """Inyecta estado actual de tareas y tarjeta dinámica de capacidades en el system prompt."""
-        if not messages or messages[0].role != Role.SYSTEM:
+        """
+        Mantiene messages[0] (Role.SYSTEM) 100% inmutable para maximizar hits de KV prefix cache.
+        Si hay tareas activas y el último turno no acaba de ejecutar manage_tasks, añade un
+        recordatorio efímero al final del historial enviado.
+        """
+        if not self.task_tracker.tasks or not messages:
             return messages
-        extras: List[str] = []
-        capability_card = generate_capability_card(self.workspace, model=self.config.worker.model)
-        if capability_card:
-            extras.append(capability_card)
-        if self.task_tracker.tasks:
-            extras.append(f"--- ESTADO ACTUAL DE TAREAS ---\n{self.task_tracker.format_for_context()}")
-        if not extras:
-            return messages
-        updated_sys = f"{messages[0].content}\n\n" + "\n\n".join(extras)
-        return [Message(role=Role.SYSTEM, content=updated_sys), *messages[1:]]
+
+        # Evitar redundancia si el último turno ya invocó manage_tasks (su salida Role.TOOL está al final)
+        for msg in reversed(messages):
+            if msg.role == Role.ASSISTANT:
+                if msg.tool_calls and any(tc.function.name == "manage_tasks" for tc in msg.tool_calls):
+                    return messages
+                break
+
+        reminder = Message(
+            role=Role.USER,
+            content=f"[RECORDATORIO DE TAREAS]\n{self.task_tracker.format_for_context()}",
+        )
+        return [*messages, reminder]
 
     async def run(self, objective: str, resume: bool = False) -> str:
         """Ejecuta el bucle ReAct hasta cumplir el objetivo o agotar turnos."""
@@ -264,6 +332,7 @@ class ReActEngine:
                     if self.on_token and response_msg.content:
                         self.on_token("\n")
 
+                    assistant_idx = len(messages)
                     messages.append(response_msg)
 
                     if response_msg.content and not self.on_token:
@@ -277,12 +346,14 @@ class ReActEngine:
                                 turn=turn,
                                 tasks=self.task_tracker.tasks,
                                 messages=persisted,
+                                telemetry=self._collect_telemetry(),
                             )
                         )
                         self.notify(f"✅ Meta completada. {self._format_telemetry()}")
                         return response_msg.content or "Objetivo completado sin mensaje final."
 
                     observations = await self._dispatch_tool_calls(response_msg.tool_calls)
+                    messages[assistant_idx] = self._prune_completed_turn(response_msg, observations)
 
                     for tool_call, obs in zip(response_msg.tool_calls, observations):
                         fn_name = tool_call.function.name
@@ -326,6 +397,7 @@ class ReActEngine:
                             turn=turn,
                             tasks=self.task_tracker.tasks,
                             messages=persisted,
+                            telemetry=self._collect_telemetry(),
                         )
                     )
             except (asyncio.CancelledError, KeyboardInterrupt):
@@ -338,6 +410,7 @@ class ReActEngine:
                         turn=max(0, last_completed_turn),
                         tasks=self.task_tracker.tasks,
                         messages=sanitized,
+                        telemetry=self._collect_telemetry(),
                     )
                 )
                 self.notify(f"\n⏹ Sesión guardada de forma segura tras interrupción (turno {max(0, last_completed_turn)}).")
@@ -381,10 +454,17 @@ class ReActEngine:
                 idx += 1
         return results
 
+    def _collect_telemetry(self) -> dict[str, dict[str, int]]:
+        return {
+            "orchestrator": dict(getattr(self.orchestrator_client, "usage_stats", {})),
+            "worker": dict(getattr(self.delegate_tool._client, "usage_stats", {})),
+        }
+
     def _format_telemetry(self) -> str:
         o = getattr(self.orchestrator_client, "usage_stats", {})
         w = getattr(self.delegate_tool._client, "usage_stats", {})
-        o_tok = f", {o.get('total_tokens', 0)} tok" if o.get("total_tokens", 0) else ""
+        o_cached = f" ({o.get('cached_tokens', 0)} cached)" if o.get("cached_tokens", 0) else ""
+        o_tok = f", {o.get('total_tokens', 0)} tok{o_cached}" if o.get("total_tokens", 0) else ""
         w_tok = f", {w.get('total_tokens', 0)} tok" if w.get("total_tokens", 0) else ""
         return (
             f"[Telemetría — Orquestador: {o.get('requests', 0)} reqs{o_tok} | "
